@@ -108,6 +108,7 @@ export interface CitizenStepContext {
   year: number;
   physicalDt: number;
   calendarHoursDelta: number;
+  needsCalendarHoursDelta?: number;
   timeConfig: GameTimeConfig;
   indicators: CityIndicators;
   economy: EconomyState;
@@ -141,7 +142,12 @@ export function stepCitizenEcosystem(ctx: CitizenStepContext): {
   for (const c of ctx.citizens) {
     const tileUnder = tileAt(ctx.tiles, Math.round(c.x), Math.round(c.z));
     if (ctx.runNeedsAndStructure) {
-      stepCitizenNeeds(c, ctx.calendarHoursDelta * 4, tileUnder, ctx.indicators);
+      stepCitizenNeeds(
+        c,
+        ctx.needsCalendarHoursDelta ?? ctx.calendarHoursDelta,
+        tileUnder,
+        ctx.indicators,
+      );
     }
     stepCitizenBehaviorAndMotion(
       c,

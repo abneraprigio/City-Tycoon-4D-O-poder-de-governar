@@ -25,6 +25,75 @@ function quatFromEulerXYZ(rx, ry, rz) {
   ];
 }
 
+function computeSmoothNormals(positions, indices) {
+  const normals = new Float32Array(positions.length);
+  for (let i = 0; i < indices.length; i += 3) {
+    const ia = indices[i] * 3;
+    const ib = indices[i + 1] * 3;
+    const ic = indices[i + 2] * 3;
+    const ax = positions[ia], ay = positions[ia + 1], az = positions[ia + 2];
+    const bx = positions[ib], by = positions[ib + 1], bz = positions[ib + 2];
+    const cx = positions[ic], cy = positions[ic + 1], cz = positions[ic + 2];
+    const abx = bx - ax, aby = by - ay, abz = bz - az;
+    const acx = cx - ax, acy = cy - ay, acz = cz - az;
+    const nx = aby * acz - abz * acy;
+    const ny = abz * acx - abx * acz;
+    const nz = abx * acy - aby * acx;
+    normals[ia] += nx; normals[ia + 1] += ny; normals[ia + 2] += nz;
+    normals[ib] += nx; normals[ib + 1] += ny; normals[ib + 2] += nz;
+    normals[ic] += nx; normals[ic + 1] += ny; normals[ic + 2] += nz;
+  }
+  for (let i = 0; i < normals.length; i += 3) {
+    const len = Math.hypot(normals[i], normals[i + 1], normals[i + 2]) || 1;
+    normals[i] /= len;
+    normals[i + 1] /= len;
+    normals[i + 2] /= len;
+  }
+  return Array.from(normals);
+}
+
+function transformGeom(geom, { tx = 0, ty = 0, tz = 0, rx = 0, ry = 0, rz = 0, sx = 1, sy = 1, sz = 1 } = {}) {
+  const outPos = [];
+  const outNorm = [];
+  const cx = Math.cos(rx), srx = Math.sin(rx);
+  const cy = Math.cos(ry), sry = Math.sin(ry);
+  const cz = Math.cos(rz), srz = Math.sin(rz);
+
+  const rotVec = (x, y, z) => {
+    let x1 = x, y1 = y, z1 = z;
+    if (rx !== 0) {
+      const ny = y1 * cx - z1 * srx;
+      const nz = y1 * srx + z1 * cx;
+      y1 = ny; z1 = nz;
+    }
+    if (ry !== 0) {
+      const nx = x1 * cy + z1 * sry;
+      const nz = -x1 * sry + z1 * cy;
+      x1 = nx; z1 = nz;
+    }
+    if (rz !== 0) {
+      const nx = x1 * cz - y1 * srz;
+      const ny = x1 * srz + y1 * cz;
+      x1 = nx; y1 = ny;
+    }
+    return [x1, y1, z1];
+  };
+
+  for (let i = 0; i < geom.positions.length; i += 3) {
+    const [vx, vy, vz] = rotVec(geom.positions[i] * sx, geom.positions[i + 1] * sy, geom.positions[i + 2] * sz);
+    outPos.push(vx + tx, vy + ty, vz + tz);
+    const [nx, ny, nz] = rotVec(geom.normals[i], geom.normals[i + 1], geom.normals[i + 2]);
+    const nLen = Math.hypot(nx, ny, nz) || 1;
+    outNorm.push(nx / nLen, ny / nLen, nz / nLen);
+  }
+  return {
+    positions: outPos,
+    normals: outNorm,
+    uvs: [...geom.uvs],
+    indices: [...geom.indices],
+  };
+}
+
 function boxMeshData(w, h, d, cx = 0, cy = 0, cz = 0) {
   const hw = w * 0.5;
   const hh = h * 0.5;
@@ -52,6 +121,52 @@ function boxMeshData(w, h, d, cx = 0, cy = 0, cz = 0) {
     indices.push(v, v + 1, v + 2, v, v + 2, v + 3);
     v += 4;
   }
+  return { positions, normals, uvs, indices };
+}
+
+function gablePrismMeshData(w, h, d, cx = 0, cy = 0, cz = 0) {
+  // Triangular pitched gable roof resting at y = cy (base) up to y = cy + h (ridge along X or Z)
+  const hw = w * 0.5;
+  const hd = d * 0.5;
+  const positions = [];
+  const normals = [];
+  const uvs = [];
+  const indices = [];
+
+  const pushTri = (a, b, c) => {
+    const abx = b[0] - a[0], aby = b[1] - a[1], abz = b[2] - a[2];
+    const acx = c[0] - a[0], acy = c[1] - a[1], acz = c[2] - a[2];
+    const nx = aby * acz - abz * acy;
+    const ny = abz * acx - abx * acz;
+    const nz = abx * acy - aby * acx;
+    const len = Math.hypot(nx, ny, nz) || 1;
+    const base = positions.length / 3;
+    for (const pt of [a, b, c]) {
+      positions.push(pt[0] + cx, pt[1] + cy, pt[2] + cz);
+      normals.push(nx / len, ny / len, nz / len);
+    }
+    uvs.push(0, 0, 1, 0, 0.5, 1);
+    indices.push(base, base + 1, base + 2);
+  };
+  const pushQuad = (a, b, c, dPt) => {
+    pushTri(a, b, c);
+    pushTri(a, c, dPt);
+  };
+
+  // Ridge runs along X axis (front/back sloped roof faces toward +Z and -Z)
+  const fl = [-hw, 0, hd];
+  const fr = [hw, 0, hd];
+  const bl = [-hw, 0, -hd];
+  const br = [hw, 0, -hd];
+  const rl = [-hw, h, 0];
+  const rr = [hw, h, 0];
+
+  pushQuad(fl, fr, rr, rl); // Front roof slope
+  pushQuad(br, bl, rl, rr); // Back roof slope
+  pushTri(bl, fl, rl);      // Left gable triangle
+  pushTri(fr, br, rr);      // Right gable triangle
+  pushQuad(bl, br, fr, fl); // Bottom soffit
+
   return { positions, normals, uvs, indices };
 }
 
@@ -102,7 +217,6 @@ function cylinderMeshData(rTop, rBottom, h, segs = 12, cx = 0, cy = 0, cz = 0, r
     indices.push(a, c, b, b, c, d);
   }
 
-  // Caps
   const topCenterIdx = positions.length / 3;
   const [tcx, tcy, tcz] = rotPt(0, hh, 0);
   const [tnx, tny, tnz] = rotPt(0, 1, 0);
@@ -140,9 +254,65 @@ function cylinderMeshData(rTop, rBottom, h, segs = 12, cx = 0, cy = 0, cz = 0, r
   return { positions, normals, uvs, indices };
 }
 
-function sphereMeshData(r, latSegs = 8, lonSegs = 10, cx = 0, cy = 0, cz = 0) {
+function loftTubeMeshData(rings, segs = 12, capBottom = true, capTop = true) {
   const positions = [];
-  const normals = [];
+  const uvs = [];
+  const indices = [];
+  const rCount = rings.length;
+
+  for (let r = 0; r < rCount; r++) {
+    const ring = rings[r];
+    const cx = ring.cx ?? 0;
+    const cz = ring.cz ?? 0;
+    const v = r / Math.max(1, rCount - 1);
+    for (let s = 0; s <= segs; s++) {
+      const u = s / segs;
+      const ang = u * Math.PI * 2;
+      const x = cx + Math.cos(ang) * ring.rx;
+      const z = cz + Math.sin(ang) * (ring.rz ?? ring.rx);
+      positions.push(x, ring.y, z);
+      uvs.push(u, v);
+    }
+  }
+
+  const stride = segs + 1;
+  for (let r = 0; r < rCount - 1; r++) {
+    for (let s = 0; s < segs; s++) {
+      const a = r * stride + s;
+      const b = a + stride;
+      const c = a + 1;
+      const d = b + 1;
+      indices.push(a, c, b, b, c, d);
+    }
+  }
+
+  if (capBottom && rCount > 0) {
+    const first = rings[0];
+    const centerIdx = positions.length / 3;
+    positions.push(first.cx ?? 0, first.y, first.cz ?? 0);
+    uvs.push(0.5, 0.5);
+    for (let s = 0; s < segs; s++) {
+      indices.push(centerIdx, s, s + 1);
+    }
+  }
+
+  if (capTop && rCount > 0) {
+    const last = rings[rCount - 1];
+    const base = (rCount - 1) * stride;
+    const centerIdx = positions.length / 3;
+    positions.push(last.cx ?? 0, last.y, last.cz ?? 0);
+    uvs.push(0.5, 0.5);
+    for (let s = 0; s < segs; s++) {
+      indices.push(centerIdx, base + s + 1, base + s);
+    }
+  }
+
+  const normals = computeSmoothNormals(positions, indices);
+  return { positions, normals, uvs, indices };
+}
+
+function sculptedEllipsoidMeshData(rx, ry, rz, latSegs = 10, lonSegs = 14, cx = 0, cy = 0, cz = 0, deformFn = null) {
+  const positions = [];
   const uvs = [];
   const indices = [];
   for (let y = 0; y <= latSegs; y++) {
@@ -154,8 +324,19 @@ function sphereMeshData(r, latSegs = 8, lonSegs = 10, cx = 0, cy = 0, cz = 0) {
       const nx = -Math.cos(theta) * Math.sin(phi);
       const ny = Math.cos(phi);
       const nz = Math.sin(theta) * Math.sin(phi);
-      positions.push(cx + r * nx, cy + r * ny, cz + r * nz);
-      normals.push(nx, ny, nz);
+      let px = rx * nx;
+      let py = ry * ny;
+      let pz = rz * nz;
+      if (deformFn) {
+        const mod = deformFn(nx, ny, nz, theta, phi);
+        px *= mod.sx ?? 1;
+        py *= mod.sy ?? 1;
+        pz *= mod.sz ?? 1;
+        px += mod.dx ?? 0;
+        py += mod.dy ?? 0;
+        pz += mod.dz ?? 0;
+      }
+      positions.push(cx + px, cy + py, cz + pz);
       uvs.push(u, v);
     }
   }
@@ -166,6 +347,56 @@ function sphereMeshData(r, latSegs = 8, lonSegs = 10, cx = 0, cy = 0, cz = 0) {
       indices.push(a, b, a + 1, b, b + 1, a + 1);
     }
   }
+  const normals = computeSmoothNormals(positions, indices);
+  return { positions, normals, uvs, indices };
+}
+
+function curvedFrondMeshData(length, width, droop, angleY, cx, cy, cz) {
+  const segs = 7;
+  const positions = [];
+  const uvs = [];
+  const indices = [];
+  const ca = Math.cos(angleY);
+  const sa = Math.sin(angleY);
+
+  for (let i = 0; i <= segs; i++) {
+    const t = i / segs;
+    const dist = t * length;
+    const archY = Math.sin(t * Math.PI * 0.68) * 0.085 - Math.pow(t, 2.1) * droop;
+    const halfW = width * 0.5 * Math.sin(Math.min(1, t * 1.15) * Math.PI * 0.85 + 0.15) * (1 - t * 0.55);
+    const vDrop = -Math.pow(t, 1.5) * 0.025;
+
+    const pts = [
+      [-halfW, archY + vDrop, dist],
+      [0, archY + 0.015, dist],
+      [halfW, archY + vDrop, dist],
+    ];
+    for (let k = 0; k < 3; k++) {
+      const lx = pts[k][0];
+      const ly = pts[k][1];
+      const lz = pts[k][2];
+      const wx = cx + lx * ca + lz * sa;
+      const wz = cz - lx * sa + lz * ca;
+      positions.push(wx, cy + ly, wz);
+      uvs.push(k * 0.5, t);
+    }
+  }
+
+  for (let i = 0; i < segs; i++) {
+    const a = i * 3;
+    const b = (i + 1) * 3;
+    indices.push(a, b, a + 1, a + 1, b, b + 1);
+    indices.push(a + 1, b + 1, a + 2, a + 2, b + 1, b + 2);
+  }
+  // Double-sided bottom faces for canopy visibility from below
+  for (let i = 0; i < segs; i++) {
+    const a = i * 3;
+    const b = (i + 1) * 3;
+    indices.push(a, a + 1, b, a + 1, b + 1, b);
+    indices.push(a + 1, a + 2, b + 1, a + 2, b + 2, b + 1);
+  }
+
+  const normals = computeSmoothNormals(positions, indices);
   return { positions, normals, uvs, indices };
 }
 
@@ -248,7 +479,6 @@ class GlbBuilder {
     const r = ((hex >> 16) & 255) / 255;
     const g = ((hex >> 8) & 255) / 255;
     const b = (hex & 255) / 255;
-    // Convert approx sRGB hex to linear for glTF baseColorFactor
     const toLin = (c) => (c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4));
     const mat = {
       name,
@@ -295,7 +525,7 @@ class GlbBuilder {
   toGlbBuffer() {
     const totalBin = this.byteOffset;
     const gltf = {
-      asset: { version: '2.0', generator: 'CityTycoon4D-AssetGen' },
+      asset: { version: '2.0', generator: 'CityTycoon4D-StylizedAssetGen' },
       scene: 0,
       scenes: [{ nodes: this.rootNodes }],
       nodes: this.nodes,
@@ -316,18 +546,18 @@ class GlbBuilder {
 
     const totalLen = 12 + 8 + jsonChunk.length + 8 + binChunk.length;
     const out = Buffer.alloc(totalLen);
-    out.writeUInt32LE(0x46546c67, 0); // glTF
+    out.writeUInt32LE(0x46546c67, 0);
     out.writeUInt32LE(2, 4);
     out.writeUInt32LE(totalLen, 8);
 
     let ptr = 12;
     out.writeUInt32LE(jsonChunk.length, ptr);
-    out.writeUInt32LE(0x4e4f534a, ptr + 4); // JSON
+    out.writeUInt32LE(0x4e4f534a, ptr + 4);
     jsonChunk.copy(out, ptr + 8);
     ptr += 8 + jsonChunk.length;
 
     out.writeUInt32LE(binChunk.length, ptr);
-    out.writeUInt32LE(0x004e4942, ptr + 4); // BIN
+    out.writeUInt32LE(0x004e4942, ptr + 4);
     binChunk.copy(out, ptr + 8);
     return out;
   }
@@ -337,7 +567,14 @@ function buildStaticGlb(partsByMaterial, rootName) {
   const b = new GlbBuilder();
   const primitives = [];
   for (const part of partsByMaterial) {
-    const matIdx = b.addMaterial(part.matName, part.color, part.roughness ?? 0.72, part.metalness ?? 0.05, part.alpha ?? 1, part.emissive ?? 0);
+    const matIdx = b.addMaterial(
+      part.matName,
+      part.color,
+      part.roughness ?? 0.72,
+      part.metalness ?? 0.05,
+      part.alpha ?? 1,
+      part.emissive ?? 0,
+    );
     const merged = mergeMeshParts(part.geoms);
     primitives.push(b.addPrimitive(merged, matIdx));
   }
@@ -347,50 +584,101 @@ function buildStaticGlb(partsByMaterial, rootName) {
   return b.toGlbBuffer();
 }
 
+/**
+ * Builds a stylized, proportionally sculpted 14-joint character GLB with elbow & knee articulation,
+ * facial features (eyes, nose bridge, brow), sculpted hair silhouette, and layered clothing.
+ */
 function buildRiggedCitizenGlb(variant) {
   const b = new GlbBuilder();
-  const scaleH = variant === 'elder' ? 0.96 : variant === 'youth' ? 0.8 : 1.0;
+  const s = variant === 'elder' ? 0.96 : variant === 'youth' ? 0.8 : 1.0;
 
-  // Joint indices:
-  // 0: Root (0, 0, 0)
-  // 1: Hips (0, 0.175*s, 0)
-  // 2: Spine (0, 0.095*s, 0) -> world y = 0.27*s
-  // 3: Head (0, 0.155*s, 0) -> world y = 0.425*s
-  // 4: ArmL (-0.098*s, 0.08*s, 0) -> world y = 0.35*s
-  // 5: ArmR (0.098*s, 0.08*s, 0) -> world y = 0.35*s
-  // 6: LegL (-0.036*s, 0, 0) -> world y = 0.175*s
-  // 7: LegR (0.036*s, 0, 0) -> world y = 0.175*s
-  const jPos = [
-    [0, 0, 0],
-    [0, 0.175 * scaleH, 0],
-    [0, 0.27 * scaleH, 0],
-    [0, 0.425 * scaleH, 0],
-    [-0.098 * scaleH, 0.35 * scaleH, 0],
-    [0.098 * scaleH, 0.35 * scaleH, 0],
-    [-0.036 * scaleH, 0.175 * scaleH, 0],
-    [0.036 * scaleH, 0.175 * scaleH, 0],
+  // 14-joint skeleton world positions in bind pose:
+  // 0: Root       -> Node 1
+  // 1: Hips       -> Node 2
+  // 2: Spine      -> Node 3
+  // 3: Chest      -> Node 4
+  // 4: Neck       -> Node 5
+  // 5: Head       -> Node 6
+  // 6: UpperArmL  -> Node 7
+  // 7: ForeArmL   -> Node 8
+  // 8: UpperArmR  -> Node 9
+  // 9: ForeArmR   -> Node 10
+  // 10: ThighL    -> Node 11
+  // 11: ShinL     -> Node 12
+  // 12: ThighR    -> Node 13
+  // 13: ShinR     -> Node 14
+  const jWorld = [
+    [0, 0, 0],                        // 0 Root
+    [0, 0.175 * s, 0],                // 1 Hips
+    [0, 0.240 * s, 0],                // 2 Spine
+    [0, 0.305 * s, 0],                // 3 Chest
+    [0, 0.373 * s, 0],                // 4 Neck
+    [0, 0.425 * s, 0],                // 5 Head
+    [-0.088 * s, 0.350 * s, 0],       // 6 UpperArmL
+    [-0.088 * s, 0.278 * s, 0],       // 7 ForeArmL (Elbow)
+    [0.088 * s, 0.350 * s, 0],        // 8 UpperArmR
+    [0.088 * s, 0.278 * s, 0],        // 9 ForeArmR (Elbow)
+    [-0.036 * s, 0.175 * s, 0],       // 10 ThighL (Hip)
+    [-0.036 * s, 0.094 * s, 0],       // 11 ShinL (Knee)
+    [0.036 * s, 0.175 * s, 0],        // 12 ThighR (Hip)
+    [0.036 * s, 0.094 * s, 0],        // 13 ShinR (Knee)
   ];
 
-  const invBind = new Float32Array(8 * 16);
-  for (let j = 0; j < 8; j++) {
+  const invBind = new Float32Array(14 * 16);
+  for (let j = 0; j < 14; j++) {
     const off = j * 16;
     invBind[off + 0] = 1;
     invBind[off + 5] = 1;
     invBind[off + 10] = 1;
     invBind[off + 15] = 1;
-    invBind[off + 12] = -jPos[j][0];
-    invBind[off + 13] = -jPos[j][1];
-    invBind[off + 14] = -jPos[j][2];
+    invBind[off + 12] = -jWorld[j][0];
+    invBind[off + 13] = -jWorld[j][1];
+    invBind[off + 14] = -jWorld[j][2];
   }
-  const ibmAccessor = b.addAccessor(invBind, 5126, 'MAT4', 8, null, false);
+  const ibmAccessor = b.addAccessor(invBind, 5126, 'MAT4', 14, null, false);
 
-  const skinPart = (geom, jointIdx) => {
+  const skinRigid = (geom, jointIdx) => {
     const count = geom.positions.length / 3;
     const joints = [];
     const weights = [];
     for (let i = 0; i < count; i++) {
       joints.push(jointIdx, 0, 0, 0);
       weights.push(1, 0, 0, 0);
+    }
+    return { geom, joints, weights };
+  };
+
+  // Smooth vertical two/three-bone blending helper for organic torsos, elbows & knees
+  const skinVerticalBlend = (geom, bands) => {
+    const count = geom.positions.length / 3;
+    const joints = [];
+    const weights = [];
+    for (let i = 0; i < count; i++) {
+      const py = geom.positions[i * 3 + 1];
+      let j0 = bands[0].joint;
+      let j1 = bands[0].joint;
+      let w0 = 1;
+      let w1 = 0;
+      for (let k = 0; k < bands.length - 1; k++) {
+        const a = bands[k];
+        const c = bands[k + 1];
+        if (py >= a.y && py <= c.y) {
+          const t = (py - a.y) / Math.max(0.0001, c.y - a.y);
+          j0 = a.joint;
+          j1 = c.joint;
+          w0 = 1 - t;
+          w1 = t;
+          break;
+        }
+        if (py > c.y && k === bands.length - 2) {
+          j0 = c.joint;
+          j1 = c.joint;
+          w0 = 1;
+          w1 = 0;
+        }
+      }
+      joints.push(j0, j1, 0, 0);
+      weights.push(w0, w1, 0, 0);
     }
     return { geom, joints, weights };
   };
@@ -408,34 +696,216 @@ function buildRiggedCitizenGlb(variant) {
 
   const matShirt = b.addMaterial('mat_shirt', 0x3b82f6, 0.72, 0.04);
   const matPants = b.addMaterial('mat_pants', 0x1e293b, 0.82, 0.02);
-  const matSkin = b.addMaterial('mat_skin', 0xdca57d, 0.66, 0.02);
-  const matHair = b.addMaterial('mat_hair', variant === 'elder' ? 0x9ca3af : 0x292524, 0.84, 0.02);
-  const matShoes = b.addMaterial('mat_shoes', 0x18181b, 0.75, 0.08);
+  const matSkin = b.addMaterial('mat_skin', 0xdca57d, 0.64, 0.02);
+  const matHair = b.addMaterial('mat_hair', variant === 'elder' ? 0x9ca3af : 0x292524, 0.82, 0.03);
+  const matShoes = b.addMaterial('mat_shoes', 0x18181b, 0.7, 0.08);
+  const matEyes = b.addMaterial('mat_eyes', 0x1e293b, 0.35, 0.05);
+
+  // Sculpted organic torso & short-sleeve upper arms (smooth waist -> ribcage -> tapered shoulders)
+  const torsoGeom = loftTubeMeshData(
+    [
+      { y: 0.172 * s, rx: 0.064 * s, rz: 0.043 * s },
+      { y: 0.215 * s, rx: 0.058 * s, rz: 0.039 * s },
+      { y: 0.258 * s, rx: 0.063 * s, rz: 0.042 * s },
+      { y: 0.312 * s, rx: 0.072 * s, rz: 0.046 * s },
+      { y: 0.356 * s, rx: 0.076 * s, rz: 0.042 * s },
+      { y: 0.376 * s, rx: 0.036 * s, rz: 0.032 * s },
+    ],
+    14,
+  );
+  // Subtle shirt collar ring
+  const collarGeom = loftTubeMeshData(
+    [
+      { y: 0.362 * s, rx: 0.040 * s, rz: 0.036 * s },
+      { y: 0.379 * s, rx: 0.033 * s, rz: 0.031 * s },
+    ],
+    12,
+  );
+
+  const upperSleeveL = loftTubeMeshData(
+    [
+      { y: 0.285 * s, cx: -0.088 * s, rx: 0.024 * s, rz: 0.024 * s },
+      { y: 0.335 * s, cx: -0.087 * s, rx: 0.026 * s, rz: 0.026 * s },
+      { y: 0.362 * s, cx: -0.080 * s, rx: 0.027 * s, rz: 0.027 * s },
+    ],
+    10,
+  );
+  const upperSleeveR = loftTubeMeshData(
+    [
+      { y: 0.285 * s, cx: 0.088 * s, rx: 0.024 * s, rz: 0.024 * s },
+      { y: 0.335 * s, cx: 0.087 * s, rx: 0.026 * s, rz: 0.026 * s },
+      { y: 0.362 * s, cx: 0.080 * s, rx: 0.027 * s, rz: 0.027 * s },
+    ],
+    10,
+  );
 
   const shirtData = combineSkinned([
-    skinPart(boxMeshData(0.145 * scaleH, 0.19 * scaleH, 0.088 * scaleH, 0, 0.27 * scaleH, 0), 2),
-    skinPart(boxMeshData(0.046 * scaleH, 0.145 * scaleH, 0.046 * scaleH, -0.098 * scaleH, 0.275 * scaleH, 0), 4),
-    skinPart(boxMeshData(0.046 * scaleH, 0.145 * scaleH, 0.046 * scaleH, 0.098 * scaleH, 0.275 * scaleH, 0), 5),
+    skinVerticalBlend(torsoGeom, [
+      { y: 0.172 * s, joint: 1 },
+      { y: 0.240 * s, joint: 2 },
+      { y: 0.315 * s, joint: 3 },
+    ]),
+    skinRigid(collarGeom, 3),
+    skinVerticalBlend(upperSleeveL, [
+      { y: 0.285 * s, joint: 7 },
+      { y: 0.305 * s, joint: 6 },
+    ]),
+    skinVerticalBlend(upperSleeveR, [
+      { y: 0.285 * s, joint: 9 },
+      { y: 0.305 * s, joint: 8 },
+    ]),
   ]);
+
+  // Sculpted pelvis + contoured thigh & shin trousers with knee joint transition at y = 0.094*s
+  const pelvisGeom = loftTubeMeshData(
+    [
+      { y: 0.145 * s, rx: 0.062 * s, rz: 0.043 * s },
+      { y: 0.180 * s, rx: 0.066 * s, rz: 0.045 * s },
+    ],
+    12,
+  );
+  const makeLegGeom = (xOff) =>
+    loftTubeMeshData(
+      [
+        { y: 0.028 * s, cx: xOff, rx: 0.023 * s, rz: 0.025 * s },
+        { y: 0.066 * s, cx: xOff, rx: 0.027 * s, rz: 0.028 * s },
+        { y: 0.094 * s, cx: xOff, rx: 0.026 * s, rz: 0.026 * s },
+        { y: 0.135 * s, cx: xOff, rx: 0.030 * s, rz: 0.031 * s },
+        { y: 0.178 * s, cx: xOff, rx: 0.032 * s, rz: 0.033 * s },
+      ],
+      10,
+    );
+  const legL = makeLegGeom(-0.036 * s);
+  const legR = makeLegGeom(0.036 * s);
 
   const pantsData = combineSkinned([
-    skinPart(boxMeshData(0.055 * scaleH, 0.155 * scaleH, 0.055 * scaleH, -0.036 * scaleH, 0.098 * scaleH, 0), 6),
-    skinPart(boxMeshData(0.055 * scaleH, 0.155 * scaleH, 0.055 * scaleH, 0.036 * scaleH, 0.098 * scaleH, 0), 7),
+    skinRigid(pelvisGeom, 1),
+    skinVerticalBlend(legL, [
+      { y: 0.080 * s, joint: 11 },
+      { y: 0.108 * s, joint: 10 },
+    ]),
+    skinVerticalBlend(legR, [
+      { y: 0.080 * s, joint: 13 },
+      { y: 0.108 * s, joint: 12 },
+    ]),
   ]);
+
+  // Sculpted head (cheek/jaw contour) + neck + ears + nose + forearms & articulated hands
+  const neckGeom = loftTubeMeshData(
+    [
+      { y: 0.370 * s, rx: 0.022 * s, rz: 0.022 * s },
+      { y: 0.402 * s, rx: 0.020 * s, rz: 0.021 * s },
+    ],
+    10,
+  );
+  const headGeom = sculptedEllipsoidMeshData(
+    0.049 * s,
+    0.058 * s,
+    0.052 * s,
+    12,
+    16,
+    0,
+    0.432 * s,
+    0,
+    (nx, ny, nz) => {
+      // Taper lower jaw slightly & soften cheek fullness for stylized Sims-like silhouette
+      const jawTaper = ny < -0.2 ? 0.84 + Math.max(0, 0.35 + ny) * 0.3 : 1.0;
+      const chinFwd = ny < -0.4 && nz > 0.2 ? 0.005 * s : 0;
+      return { sx: jawTaper, sz: jawTaper, dz: chinFwd };
+    },
+  );
+  const noseGeom = sculptedEllipsoidMeshData(0.008 * s, 0.011 * s, 0.012 * s, 6, 8, 0, 0.427 * s, 0.050 * s);
+  const earLGeom = sculptedEllipsoidMeshData(0.008 * s, 0.013 * s, 0.009 * s, 6, 8, -0.048 * s, 0.431 * s, -0.004 * s);
+  const earRGeom = sculptedEllipsoidMeshData(0.008 * s, 0.013 * s, 0.009 * s, 6, 8, 0.048 * s, 0.431 * s, -0.004 * s);
+
+  const makeForeArmGeom = (xOff) =>
+    loftTubeMeshData(
+      [
+        { y: 0.205 * s, cx: xOff, rx: 0.016 * s, rz: 0.017 * s },
+        { y: 0.245 * s, cx: xOff, rx: 0.019 * s, rz: 0.020 * s },
+        { y: 0.285 * s, cx: xOff, rx: 0.021 * s, rz: 0.021 * s },
+      ],
+      10,
+    );
+  const foreArmL = makeForeArmGeom(-0.088 * s);
+  const foreArmR = makeForeArmGeom(0.088 * s);
+  const handL = sculptedEllipsoidMeshData(0.017 * s, 0.023 * s, 0.020 * s, 7, 10, -0.088 * s, 0.193 * s, 0.004 * s);
+  const handR = sculptedEllipsoidMeshData(0.017 * s, 0.023 * s, 0.020 * s, 7, 10, 0.088 * s, 0.193 * s, 0.004 * s);
 
   const skinData = combineSkinned([
-    skinPart(sphereMeshData(0.055 * scaleH, 8, 10, 0, 0.425 * scaleH, 0), 3),
-    skinPart(sphereMeshData(0.021 * scaleH, 6, 8, -0.098 * scaleH, 0.195 * scaleH, 0), 4),
-    skinPart(sphereMeshData(0.021 * scaleH, 6, 8, 0.098 * scaleH, 0.195 * scaleH, 0), 5),
+    skinRigid(neckGeom, 4),
+    skinRigid(headGeom, 5),
+    skinRigid(noseGeom, 5),
+    skinRigid(earLGeom, 5),
+    skinRigid(earRGeom, 5),
+    skinVerticalBlend(foreArmL, [
+      { y: 0.265 * s, joint: 7 },
+      { y: 0.286 * s, joint: 6 },
+    ]),
+    skinVerticalBlend(foreArmR, [
+      { y: 0.265 * s, joint: 9 },
+      { y: 0.286 * s, joint: 8 },
+    ]),
+    skinRigid(handL, 7),
+    skinRigid(handR, 9),
   ]);
 
-  const hairData = combineSkinned([
-    skinPart(boxMeshData(0.114 * scaleH, 0.052 * scaleH, 0.112 * scaleH, 0, 0.456 * scaleH, -0.008 * scaleH), 3),
+  // Sculpted hair style tailored per character variant
+  const hairParts = [
+    skinRigid(
+      sculptedEllipsoidMeshData(
+        0.054 * s,
+        0.044 * s,
+        0.056 * s,
+        10,
+        14,
+        0,
+        0.456 * s,
+        -0.009 * s,
+        (nx, ny, nz) => ({
+          sy: ny < 0 ? 0.62 : 1.04,
+          dz: nz < -0.3 ? -0.005 * s : 0,
+        }),
+      ),
+      5,
+    ),
+  ];
+  if (variant === 'adult') {
+    hairParts.push(
+      skinRigid(sculptedEllipsoidMeshData(0.036 * s, 0.020 * s, 0.030 * s, 7, 10, -0.014 * s, 0.484 * s, 0.016 * s), 5),
+      skinRigid(boxMeshData(0.098 * s, 0.038 * s, 0.036 * s, 0, 0.440 * s, -0.036 * s), 5),
+    );
+  } else if (variant === 'elder') {
+    hairParts.push(
+      skinRigid(sculptedEllipsoidMeshData(0.026 * s, 0.024 * s, 0.024 * s, 7, 10, 0, 0.445 * s, -0.056 * s), 5),
+      skinRigid(boxMeshData(0.028 * s, 0.008 * s, 0.012 * s, 0, 0.415 * s, 0.049 * s), 5),
+    );
+  } else {
+    // Youth: layered bangs + sporty ponytail
+    hairParts.push(
+      skinRigid(sculptedEllipsoidMeshData(0.024 * s, 0.022 * s, 0.038 * s, 7, 10, 0, 0.458 * s, -0.062 * s), 5),
+      skinRigid(sculptedEllipsoidMeshData(0.042 * s, 0.014 * s, 0.024 * s, 6, 8, 0, 0.474 * s, 0.026 * s), 5),
+    );
+  }
+  const hairData = combineSkinned(hairParts);
+
+  // Stylized eyes & brows on Head joint
+  const eyesData = combineSkinned([
+    skinRigid(sculptedEllipsoidMeshData(0.0065 * s, 0.0075 * s, 0.005 * s, 5, 7, -0.018 * s, 0.436 * s, 0.046 * s), 5),
+    skinRigid(sculptedEllipsoidMeshData(0.0065 * s, 0.0075 * s, 0.005 * s, 5, 7, 0.018 * s, 0.436 * s, 0.046 * s), 5),
+    skinRigid(boxMeshData(0.016 * s, 0.004 * s, 0.006 * s, -0.018 * s, 0.449 * s, 0.046 * s), 5),
+    skinRigid(boxMeshData(0.016 * s, 0.004 * s, 0.006 * s, 0.018 * s, 0.449 * s, 0.046 * s), 5),
   ]);
 
+  // Sculpted sneaker/shoe silhouette bound to ShinL (11) & ShinR (13)
+  const makeShoeGeom = (xOff) =>
+    mergeMeshParts([
+      boxMeshData(0.052 * s, 0.026 * s, 0.076 * s, xOff, 0.013 * s, 0.012 * s),
+      sculptedEllipsoidMeshData(0.026 * s, 0.015 * s, 0.034 * s, 6, 8, xOff, 0.022 * s, 0.022 * s),
+    ]);
   const shoesData = combineSkinned([
-    skinPart(boxMeshData(0.06 * scaleH, 0.032 * scaleH, 0.082 * scaleH, -0.036 * scaleH, 0.016 * scaleH, 0.012 * scaleH), 6),
-    skinPart(boxMeshData(0.06 * scaleH, 0.032 * scaleH, 0.082 * scaleH, 0.036 * scaleH, 0.016 * scaleH, 0.012 * scaleH), 7),
+    skinRigid(makeShoeGeom(-0.036 * s), 11),
+    skinRigid(makeShoeGeom(0.036 * s), 13),
   ]);
 
   b.meshes.push({
@@ -446,38 +916,59 @@ function buildRiggedCitizenGlb(variant) {
       b.addPrimitive(skinData.merged, matSkin, skinData.joints, skinData.weights),
       b.addPrimitive(hairData.merged, matHair, hairData.joints, hairData.weights),
       b.addPrimitive(shoesData.merged, matShoes, shoesData.joints, shoesData.weights),
+      b.addPrimitive(eyesData.merged, matEyes, eyesData.joints, eyesData.weights),
     ],
   });
 
-  // Node hierarchy:
-  // 0: CitizenRoot (mesh=0, skin=0) -> wait: glTF recommends mesh node NOT be parent of joints or clean sibling under Root
-  // Node 0: CharacterGroup -> children [1 (RootBone), 9 (MeshNode)]
+  // Node tree:
+  // 0: CharacterRoot -> [1, 15]
+  // 1: Root (joint 0) -> [2]
+  // 2: Hips (joint 1) -> [3, 11, 13]
+  // 3: Spine (joint 2) -> [4]
+  // 4: Chest (joint 3) -> [5, 7, 9]
+  // 5: Neck (joint 4) -> [6]
+  // 6: Head (joint 5)
+  // 7: UpperArmL (joint 6) -> [8]
+  // 8: ForeArmL (joint 7)
+  // 9: UpperArmR (joint 8) -> [10]
+  // 10: ForeArmR (joint 9)
+  // 11: ThighL (joint 10) -> [12]
+  // 12: ShinL (joint 11)
+  // 13: ThighR (joint 12) -> [14]
+  // 14: ShinR (joint 13)
+  // 15: CitizenSkinned_${variant}
   b.nodes.push(
-    { name: 'CharacterRoot', children: [1, 9] }, // 0
-    { name: 'Root', translation: [0, 0, 0], children: [2] }, // 1 (joint 0)
-    { name: 'Hips', translation: [0, 0.175 * scaleH, 0], children: [3, 7, 8] }, // 2 (joint 1)
-    { name: 'Spine', translation: [0, 0.095 * scaleH, 0], children: [4, 5, 6] }, // 3 (joint 2)
-    { name: 'Head', translation: [0, 0.155 * scaleH, 0] }, // 4 (joint 3)
-    { name: 'ArmL', translation: [-0.098 * scaleH, 0.08 * scaleH, 0] }, // 5 (joint 4)
-    { name: 'ArmR', translation: [0.098 * scaleH, 0.08 * scaleH, 0] }, // 6 (joint 5)
-    { name: 'LegL', translation: [-0.036 * scaleH, 0, 0] }, // 7 (joint 6)
-    { name: 'LegR', translation: [0.036 * scaleH, 0, 0] }, // 8 (joint 7)
-    { name: `CitizenSkinned_${variant}`, mesh: 0, skin: 0 }, // 9
+    { name: 'CharacterRoot', children: [1, 15] }, // 0
+    { name: 'Root', translation: [0, 0, 0], children: [2] }, // 1 (j0)
+    { name: 'Hips', translation: [0, 0.175 * s, 0], children: [3, 11, 13] }, // 2 (j1)
+    { name: 'Spine', translation: [0, 0.065 * s, 0], children: [4] }, // 3 (j2)
+    { name: 'Chest', translation: [0, 0.065 * s, 0], children: [5, 7, 9] }, // 4 (j3)
+    { name: 'Neck', translation: [0, 0.068 * s, 0], children: [6] }, // 5 (j4)
+    { name: 'Head', translation: [0, 0.052 * s, 0] }, // 6 (j5)
+    { name: 'UpperArmL', translation: [-0.088 * s, 0.045 * s, 0], children: [8] }, // 7 (j6)
+    { name: 'ForeArmL', translation: [0, -0.072 * s, 0] }, // 8 (j7)
+    { name: 'UpperArmR', translation: [0.088 * s, 0.045 * s, 0], children: [10] }, // 9 (j8)
+    { name: 'ForeArmR', translation: [0, -0.072 * s, 0] }, // 10 (j9)
+    { name: 'ThighL', translation: [-0.036 * s, 0, 0], children: [12] }, // 11 (j10)
+    { name: 'ShinL', translation: [0, -0.081 * s, 0] }, // 12 (j11)
+    { name: 'ThighR', translation: [0.036 * s, 0, 0], children: [14] }, // 13 (j12)
+    { name: 'ShinR', translation: [0, -0.081 * s, 0] }, // 14 (j13)
+    { name: `CitizenSkinned_${variant}`, mesh: 0, skin: 0 }, // 15
   );
   b.rootNodes.push(0);
 
   b.skins.push({
     name: 'CitizenSkeleton',
     skeleton: 1,
-    joints: [1, 2, 3, 4, 5, 6, 7, 8],
+    joints: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14],
     inverseBindMatrices: ibmAccessor,
   });
 
-  // Add all 11 AnimationClips targeting joints 2..8
+  // 11 Articulated AnimationClips (with real elbow & knee flexion)
   const times5 = new Float32Array([0, 0.25, 0.5, 0.75, 1.0]);
   const timeAcc = b.addAccessor(times5, 5126, 'SCALAR', 5, null, true);
 
-  const makeAnim = (name, { legAmp, armAmp, bobAmp, armBias = 0, legBias = 0, hipsDrop = 0, spineLean = 0, spineYaw = 0, customStandUp = false }) => {
+  const makeAnim = (name, cfg) => {
     const samplers = [];
     const channels = [];
     const addQuatTrack = (nodeIdx, eulerSamples) => {
@@ -500,81 +991,179 @@ function buildRiggedCitizenGlb(variant) {
       channels.push({ sampler: sIdx, target: { node: nodeIdx, path: 'translation' } });
     };
 
-    if (customStandUp) {
-      const hY = 0.175 * scaleH;
+    const hY = 0.175 * s;
+    if (cfg.custom === 'StandUp') {
       addPosTrack(2, [
-        [0, hY - 0.04, 0],
-        [0, hY - 0.025, 0.02],
-        [0, hY - 0.005, 0.02],
-        [0, hY, 0.01],
+        [0, hY - 0.048 * s, -0.015 * s],
+        [0, hY - 0.028 * s, 0.012 * s],
+        [0, hY - 0.008 * s, 0.015 * s],
+        [0, hY, 0.006 * s],
         [0, hY, 0],
       ]);
-      addQuatTrack(3, [[0.18, 0, 0], [0.24, 0, 0], [0.1, 0, 0], [0.03, 0, 0], [0, 0, 0]]);
-      addQuatTrack(7, [[-1.32, 0, 0], [-0.9, 0, 0], [-0.38, 0, 0], [-0.1, 0, 0], [0, 0, 0]]);
-      addQuatTrack(8, [[-1.32, 0, 0], [-0.9, 0, 0], [-0.38, 0, 0], [-0.1, 0, 0], [0, 0, 0]]);
-      addQuatTrack(5, [[-0.35, 0, 0], [-0.48, 0, 0], [-0.22, 0, 0], [-0.05, 0, 0], [0, 0, 0]]);
-      addQuatTrack(6, [[-0.35, 0, 0], [-0.48, 0, 0], [-0.22, 0, 0], [-0.05, 0, 0], [0, 0, 0]]);
+      addQuatTrack(4, [[0.14, 0, 0], [0.26, 0, 0], [0.12, 0, 0], [0.03, 0, 0], [0, 0, 0]]);
+      addQuatTrack(11, [[-1.38, 0, 0], [-0.92, 0, 0], [-0.36, 0, 0], [-0.08, 0, 0], [0, 0, 0]]);
+      addQuatTrack(12, [[1.36, 0, 0], [1.05, 0, 0], [0.46, 0, 0], [0.12, 0, 0], [0, 0, 0]]);
+      addQuatTrack(13, [[-1.38, 0, 0], [-0.92, 0, 0], [-0.36, 0, 0], [-0.08, 0, 0], [0, 0, 0]]);
+      addQuatTrack(14, [[1.36, 0, 0], [1.05, 0, 0], [0.46, 0, 0], [0.12, 0, 0], [0, 0, 0]]);
+      addQuatTrack(7, [[-0.22, 0, 0], [-0.45, 0, 0], [-0.24, 0, 0], [-0.06, 0, 0], [0, 0, 0]]);
+      addQuatTrack(8, [[-0.55, 0, 0], [-0.42, 0, 0], [-0.22, 0, 0], [-0.12, 0, 0], [-0.08, 0, 0]]);
+      addQuatTrack(9, [[-0.22, 0, 0], [-0.45, 0, 0], [-0.24, 0, 0], [-0.06, 0, 0], [0, 0, 0]]);
+      addQuatTrack(10, [[-0.55, 0, 0], [-0.42, 0, 0], [-0.22, 0, 0], [-0.12, 0, 0], [-0.08, 0, 0]]);
+    } else if (cfg.custom === 'Sit') {
+      addPosTrack(2, [
+        [0, hY - 0.048 * s, -0.014 * s],
+        [0, hY - 0.046 * s, -0.014 * s],
+        [0, hY - 0.048 * s, -0.014 * s],
+        [0, hY - 0.046 * s, -0.014 * s],
+        [0, hY - 0.048 * s, -0.014 * s],
+      ]);
+      addQuatTrack(4, [[-0.04, 0, 0], [-0.02, 0.03, 0], [-0.04, 0, 0], [-0.02, -0.03, 0], [-0.04, 0, 0]]);
+      addQuatTrack(6, [[0.04, 0, 0], [0.02, 0.08, 0], [0.04, 0, 0], [0.02, -0.08, 0], [0.04, 0, 0]]);
+      // Thighs bent forward (-1.40 rad), shins bent down (+1.38 rad) for natural seated 90-degree knees
+      addQuatTrack(11, [[-1.40, 0, 0], [-1.38, 0, 0], [-1.40, 0, 0], [-1.38, 0, 0], [-1.40, 0, 0]]);
+      addQuatTrack(12, [[1.38, 0, 0], [1.36, 0, 0], [1.38, 0, 0], [1.36, 0, 0], [1.38, 0, 0]]);
+      addQuatTrack(13, [[-1.40, 0, 0], [-1.38, 0, 0], [-1.40, 0, 0], [-1.38, 0, 0], [-1.40, 0, 0]]);
+      addQuatTrack(14, [[1.38, 0, 0], [1.36, 0, 0], [1.38, 0, 0], [1.36, 0, 0], [1.38, 0, 0]]);
+      // Relaxed arms resting over lap with bent elbows
+      addQuatTrack(7, [[-0.24, 0, 0], [-0.21, 0, 0], [-0.24, 0, 0], [-0.22, 0, 0], [-0.24, 0, 0]]);
+      addQuatTrack(8, [[-0.58, 0, 0], [-0.52, 0, 0], [-0.58, 0, 0], [-0.54, 0, 0], [-0.58, 0, 0]]);
+      addQuatTrack(9, [[-0.24, 0, 0], [-0.22, 0, 0], [-0.24, 0, 0], [-0.21, 0, 0], [-0.24, 0, 0]]);
+      addQuatTrack(10, [[-0.58, 0, 0], [-0.54, 0, 0], [-0.58, 0, 0], [-0.52, 0, 0], [-0.58, 0, 0]]);
     } else {
-      const hY = 0.175 * scaleH - hipsDrop;
+      const {
+        legAmp = 0,
+        kneeSwing = 0.08,
+        armAmp = 0,
+        armBias = 0,
+        elbowBend = -0.18,
+        elbowAmp = 0.14,
+        bobAmp = 0.004,
+        hipsDrop = 0,
+        spineLean = 0,
+        spineYaw = 0,
+      } = cfg;
+      const baseH = hY - hipsDrop * s;
       addPosTrack(2, [
-        [0, hY, 0],
-        [0, hY + bobAmp, 0],
-        [0, hY, 0],
-        [0, hY + bobAmp, 0],
-        [0, hY, 0],
+        [0, baseH, 0],
+        [0, baseH + bobAmp, 0],
+        [0, baseH, 0],
+        [0, baseH + bobAmp, 0],
+        [0, baseH, 0],
       ]);
-      addQuatTrack(3, [
+      addQuatTrack(4, [
         [spineLean, 0, 0],
         [spineLean, spineYaw, 0],
         [spineLean, 0, 0],
         [spineLean, -spineYaw, 0],
         [spineLean, 0, 0],
       ]);
+      addQuatTrack(6, [
+        [-spineLean * 0.45, 0, 0],
+        [-spineLean * 0.45, -spineYaw * 0.5, 0],
+        [-spineLean * 0.45, 0, 0],
+        [-spineLean * 0.45, spineYaw * 0.5, 0],
+        [-spineLean * 0.45, 0, 0],
+      ]);
+      // Left leg: forward at t=0.25 (-legAmp), backward at t=0.75 (+legAmp)
+      addQuatTrack(11, [
+        [0, 0, 0],
+        [-legAmp, 0, 0],
+        [0, 0, 0],
+        [legAmp, 0, 0],
+        [0, 0, 0],
+      ]);
+      // Left knee bends on swing recovery (t=0 -> t=0.25 and back)
+      addQuatTrack(12, [
+        [kneeSwing * 0.65, 0, 0],
+        [kneeSwing * 0.35, 0, 0],
+        [kneeSwing * 0.15, 0, 0],
+        [kneeSwing, 0, 0],
+        [kneeSwing * 0.65, 0, 0],
+      ]);
+      // Right leg opposite phase
+      addQuatTrack(13, [
+        [0, 0, 0],
+        [legAmp, 0, 0],
+        [0, 0, 0],
+        [-legAmp, 0, 0],
+        [0, 0, 0],
+      ]);
+      addQuatTrack(14, [
+        [kneeSwing * 0.15, 0, 0],
+        [kneeSwing, 0, 0],
+        [kneeSwing * 0.65, 0, 0],
+        [kneeSwing * 0.35, 0, 0],
+        [kneeSwing * 0.15, 0, 0],
+      ]);
+      // Left & Right arms swinging opposite to legs + realistic elbow curl
       addQuatTrack(7, [
-        [legBias, 0, 0],
-        [legBias + legAmp, 0, 0],
-        [legBias, 0, 0],
-        [legBias - legAmp, 0, 0],
-        [legBias, 0, 0],
+        [armBias, 0, 0.04],
+        [armBias + armAmp, 0, 0.04],
+        [armBias, 0, 0.04],
+        [armBias - armAmp, 0, 0.04],
+        [armBias, 0, 0.04],
       ]);
       addQuatTrack(8, [
-        [legBias, 0, 0],
-        [legBias - legAmp, 0, 0],
-        [legBias, 0, 0],
-        [legBias + legAmp, 0, 0],
-        [legBias, 0, 0],
+        [elbowBend, 0, 0],
+        [elbowBend + elbowAmp * 0.4, 0, 0],
+        [elbowBend, 0, 0],
+        [elbowBend - elbowAmp, 0, 0],
+        [elbowBend, 0, 0],
       ]);
-      addQuatTrack(5, [
-        [armBias, 0, 0],
-        [armBias - armAmp, 0, 0],
-        [armBias, 0, 0],
-        [armBias + armAmp, 0, 0],
-        [armBias, 0, 0],
+      addQuatTrack(9, [
+        [armBias, 0, -0.04],
+        [armBias - armAmp, 0, -0.04],
+        [armBias, 0, -0.04],
+        [armBias + armAmp, 0, -0.04],
+        [armBias, 0, -0.04],
       ]);
-      addQuatTrack(6, [
-        [armBias, 0, 0],
-        [armBias + armAmp, 0, 0],
-        [armBias, 0, 0],
-        [armBias - armAmp, 0, 0],
-        [armBias, 0, 0],
+      addQuatTrack(10, [
+        [elbowBend, 0, 0],
+        [elbowBend - elbowAmp, 0, 0],
+        [elbowBend, 0, 0],
+        [elbowBend + elbowAmp * 0.4, 0, 0],
+        [elbowBend, 0, 0],
       ]);
     }
+
     b.animations.push({ name, samplers, channels });
   };
 
-  makeAnim('Idle', { legAmp: 0.02, armAmp: 0.04, bobAmp: 0.004 });
-  makeAnim('Wait', { legAmp: 0.0, armAmp: 0.05, bobAmp: 0.003, armBias: -0.14 });
-  makeAnim('Sit', { legAmp: 0.0, armAmp: 0.03, bobAmp: 0.0, armBias: -0.35, legBias: -1.35, hipsDrop: 0.04 });
-  makeAnim('StandUp', { legAmp: 0, armAmp: 0, bobAmp: 0, customStandUp: true });
-  makeAnim('WalkSlow', { legAmp: 0.38, armAmp: 0.3, bobAmp: 0.011 });
-  makeAnim('Walk', { legAmp: 0.56, armAmp: 0.46, bobAmp: 0.016, spineYaw: 0.06 });
-  makeAnim('WalkFast', { legAmp: 0.72, armAmp: 0.62, bobAmp: 0.022, spineLean: 0.05, spineYaw: 0.09 });
-  makeAnim('Run', { legAmp: 0.9, armAmp: 0.84, bobAmp: 0.032, armBias: -0.25, spineLean: 0.14, spineYaw: 0.12 });
-  makeAnim('Talk', { legAmp: 0.02, armAmp: 0.28, bobAmp: 0.005, armBias: -0.42, spineYaw: 0.08 });
-  makeAnim('Shop', { legAmp: 0.03, armAmp: 0.2, bobAmp: 0.005, armBias: -0.3 });
-  makeAnim('Work', { legAmp: 0.03, armAmp: 0.32, bobAmp: 0.006, armBias: -0.52 });
+  makeAnim('Idle', { legAmp: 0.01, kneeSwing: 0.05, armAmp: 0.03, elbowBend: -0.14, elbowAmp: 0.03, bobAmp: 0.003 });
+  makeAnim('Wait', { legAmp: 0.0, kneeSwing: 0.04, armAmp: 0.04, armBias: -0.12, elbowBend: -0.26, elbowAmp: 0.05, bobAmp: 0.002 });
+  makeAnim('Sit', { custom: 'Sit' });
+  makeAnim('StandUp', { custom: 'StandUp' });
+  makeAnim('WalkSlow', { legAmp: 0.34, kneeSwing: 0.45, armAmp: 0.26, elbowBend: -0.22, elbowAmp: 0.14, bobAmp: 0.009, spineYaw: 0.03 });
+  makeAnim('Walk', { legAmp: 0.52, kneeSwing: 0.68, armAmp: 0.42, elbowBend: -0.32, elbowAmp: 0.22, bobAmp: 0.014, spineYaw: 0.06 });
+  makeAnim('WalkFast', { legAmp: 0.68, kneeSwing: 0.85, armAmp: 0.56, elbowBend: -0.45, elbowAmp: 0.26, bobAmp: 0.02, spineLean: 0.05, spineYaw: 0.09 });
+  makeAnim('Run', { legAmp: 0.86, kneeSwing: 1.15, armAmp: 0.78, armBias: -0.2, elbowBend: -0.92, elbowAmp: 0.3, bobAmp: 0.028, spineLean: 0.14, spineYaw: 0.12 });
+  makeAnim('Talk', { legAmp: 0.015, kneeSwing: 0.05, armAmp: 0.22, armBias: -0.34, elbowBend: -0.68, elbowAmp: 0.26, bobAmp: 0.004, spineYaw: 0.07 });
+  makeAnim('Shop', { legAmp: 0.02, kneeSwing: 0.06, armAmp: 0.16, armBias: -0.26, elbowBend: -0.52, elbowAmp: 0.18, bobAmp: 0.004 });
+  makeAnim('Work', { legAmp: 0.02, kneeSwing: 0.06, armAmp: 0.28, armBias: -0.44, elbowBend: -0.74, elbowAmp: 0.24, bobAmp: 0.005 });
 
   return b.toGlbBuffer();
+}
+
+function buildPerimeterFenceGeoms(span = 1.62, wallH = 0.16, gateHalf = 0.27) {
+  const half = span * 0.5;
+  const segLen = Math.max(0.16, half - gateHalf);
+  const segCenter = gateHalf + segLen * 0.5;
+  return {
+    walls: [
+      boxMeshData(span, wallH, 0.045, 0, wallH * 0.5 + 0.02, -half),
+      boxMeshData(0.045, wallH, span, -half, wallH * 0.5 + 0.02, 0),
+      boxMeshData(0.045, wallH, span, half, wallH * 0.5 + 0.02, 0),
+      boxMeshData(segLen, wallH, 0.045, -segCenter, wallH * 0.5 + 0.02, half),
+      boxMeshData(segLen, wallH, 0.045, segCenter, wallH * 0.5 + 0.02, half),
+    ],
+    pillars: [
+      boxMeshData(0.065, wallH * 1.32, 0.065, -gateHalf, wallH * 0.66 + 0.02, half),
+      boxMeshData(0.065, wallH * 1.32, 0.065, gateHalf, wallH * 0.66 + 0.02, half),
+    ],
+    gate: [
+      boxMeshData(0.42, wallH * 0.85, 0.022, -gateHalf - 0.22, wallH * 0.44 + 0.02, half + 0.03),
+    ],
+  };
 }
 
 function generateAllAssets() {
@@ -584,7 +1173,7 @@ function generateAllAssets() {
   ensureDir(path.join(OUT_DIR, 'vegetation'));
   ensureDir(path.join(OUT_DIR, 'urban'));
 
-  // 1. Rigged Skinned Characters with 11 AnimationClips
+  // 1. 14-Joint Stylized Skinned Characters
   for (const variant of ['adult', 'elder', 'youth']) {
     const buf = buildRiggedCitizenGlb(variant);
     fs.writeFileSync(path.join(OUT_DIR, 'characters', `citizen_${variant}_rigged.glb`), buf);
@@ -661,26 +1250,55 @@ function generateAllAssets() {
     buildVehicle({ name: 'CargoTruck', w: 0.392, bh: 0.28, l: 1.3, cw: 0.36, ch: 0.15, cl: 0.38, cz: 0.42, wr: 0.072, ww: 0.048, ax: 0.38, bodyColor: 0xd97706 }),
   );
 
-  // 3. Vegetation
+  // 3. Sculpted Organic Vegetation (non-spherical multi-fork Ipê & arched-frond Palm)
+  const ipeDeform = (seed) => (nx, ny, nz, theta) => {
+    const wave = 1 + 0.14 * Math.sin(theta * 3 + seed) + 0.1 * Math.cos(ny * 5 + seed * 1.7);
+    const flatBase = ny < -0.25 ? 0.76 : 1.0;
+    return { sx: wave, sy: flatBase, sz: wave * (0.94 + 0.08 * Math.sin(nz * 4)) };
+  };
   fs.writeFileSync(
     path.join(OUT_DIR, 'vegetation', 'ipe_tree.glb'),
     buildStaticGlb(
       [
-        { matName: 'mat_bark', color: 0x62442c, roughness: 0.92, geoms: [cylinderMeshData(0.05, 0.09, 0.62, 8, 0, 0.31, 0)] },
+        {
+          matName: 'mat_bark',
+          color: 0x5c3f28,
+          roughness: 0.92,
+          geoms: [
+            loftTubeMeshData([
+              { y: 0.0, rx: 0.092, rz: 0.086 },
+              { y: 0.12, rx: 0.066, rz: 0.062 },
+              { y: 0.32, cx: 0.015, rx: 0.052, rz: 0.05 },
+              { y: 0.54, cx: 0.025, cz: 0.01, rx: 0.036, rz: 0.036 },
+            ], 10),
+            transformGeom(cylinderMeshData(0.02, 0.035, 0.28, 8), { tx: 0.085, ty: 0.56, tz: 0.03, rz: -0.58, rx: 0.2 }),
+            transformGeom(cylinderMeshData(0.018, 0.032, 0.26, 8), { tx: -0.078, ty: 0.54, tz: -0.04, rz: 0.52, rx: -0.25 }),
+            transformGeom(cylinderMeshData(0.016, 0.028, 0.22, 8), { tx: -0.02, ty: 0.58, tz: 0.075, rx: 0.55 }),
+          ],
+        },
         {
           matName: 'mat_canopy',
           color: 0x4a7f3c,
           roughness: 0.84,
           geoms: [
-            sphereMeshData(0.32, 7, 9, 0, 0.72, 0),
-            sphereMeshData(0.24, 6, 8, 0.14, 0.84, 0.08),
-            sphereMeshData(0.22, 6, 8, -0.14, 0.8, -0.08),
+            sculptedEllipsoidMeshData(0.30, 0.21, 0.28, 8, 12, 0.02, 0.72, 0.01, ipeDeform(1.1)),
+            sculptedEllipsoidMeshData(0.24, 0.17, 0.22, 7, 10, 0.18, 0.67, 0.08, ipeDeform(2.4)),
+            sculptedEllipsoidMeshData(0.23, 0.17, 0.22, 7, 10, -0.17, 0.65, -0.09, ipeDeform(3.7)),
+            sculptedEllipsoidMeshData(0.20, 0.16, 0.20, 7, 10, -0.04, 0.70, 0.16, ipeDeform(4.9)),
+            sculptedEllipsoidMeshData(0.22, 0.16, 0.21, 7, 10, 0.04, 0.84, -0.03, ipeDeform(6.2)),
           ],
         },
       ],
       'IpeTree',
     ),
   );
+
+  const palmFronds = [];
+  for (let i = 0; i < 9; i++) {
+    const ang = (i / 9) * Math.PI * 2 + (i % 2) * 0.14;
+    const len = 0.44 + (i % 3) * 0.04;
+    palmFronds.push(curvedFrondMeshData(len, 0.115, 0.18 + (i % 2) * 0.05, ang, 0.04, 1.07, 0));
+  }
   fs.writeFileSync(
     path.join(OUT_DIR, 'vegetation', 'palm_tree.glb'),
     buildStaticGlb(
@@ -690,47 +1308,61 @@ function generateAllAssets() {
           color: 0x7a5c3e,
           roughness: 0.9,
           geoms: [
-            cylinderMeshData(0.045, 0.075, 0.55, 8, 0, 0.275, 0),
-            cylinderMeshData(0.036, 0.045, 0.55, 8, 0.02, 0.82, 0),
+            loftTubeMeshData([
+              { y: 0.0, cx: 0, rx: 0.072, rz: 0.072 },
+              { y: 0.18, cx: -0.012, rx: 0.058, rz: 0.058 },
+              { y: 0.38, cx: -0.015, rx: 0.052, rz: 0.052 },
+              { y: 0.58, cx: -0.005, rx: 0.046, rz: 0.046 },
+              { y: 0.78, cx: 0.014, rx: 0.041, rz: 0.041 },
+              { y: 0.96, cx: 0.032, rx: 0.036, rz: 0.036 },
+              { y: 1.09, cx: 0.040, rx: 0.044, rz: 0.044 },
+            ], 10),
           ],
         },
         {
           matName: 'mat_palm_frond',
           color: 0x4b7f36,
-          roughness: 0.78,
-          geoms: [
-            boxMeshData(0.65, 0.03, 0.12, 0, 1.1, 0),
-            boxMeshData(0.12, 0.03, 0.65, 0, 1.1, 0),
-            sphereMeshData(0.18, 5, 7, 0.02, 1.09, 0),
-          ],
+          roughness: 0.76,
+          geoms: palmFronds,
         },
       ],
       'PalmTree',
     ),
   );
 
-  // 4. Urban Props (Y=0 grounded)
+  // 4. Sculpted Urban Props (Y=0 grounded)
+  // Bench backrest sits on +Z (+0.038) so seated citizen facing -Z sits cleanly on the slats
   fs.writeFileSync(
     path.join(OUT_DIR, 'urban', 'park_bench.glb'),
     buildStaticGlb(
       [
         {
           matName: 'mat_bench_wood',
-          color: 0x9a6b42,
-          roughness: 0.78,
+          color: 0x9c6b3f,
+          roughness: 0.74,
           geoms: [
-            boxMeshData(0.24, 0.02, 0.075, 0, 0.076, 0),
-            boxMeshData(0.24, 0.06, 0.018, 0, 0.125, 0.035),
+            // 3 seat slats
+            boxMeshData(0.24, 0.012, 0.022, 0, 0.072, -0.026),
+            boxMeshData(0.24, 0.012, 0.022, 0, 0.074, 0.0),
+            boxMeshData(0.24, 0.012, 0.022, 0, 0.076, 0.024),
+            // 2 tilted backrest slats along +Z side
+            transformGeom(boxMeshData(0.24, 0.020, 0.012), { tx: 0, ty: 0.112, tz: 0.036, rx: -0.14 }),
+            transformGeom(boxMeshData(0.24, 0.022, 0.012), { tx: 0, ty: 0.138, tz: 0.040, rx: -0.14 }),
           ],
         },
         {
           matName: 'mat_bench_iron',
           color: 0x1e293b,
-          roughness: 0.5,
-          metalness: 0.65,
+          roughness: 0.45,
+          metalness: 0.72,
           geoms: [
-            boxMeshData(0.018, 0.075, 0.07, -0.095, 0.038, 0),
-            boxMeshData(0.018, 0.075, 0.07, 0.095, 0.038, 0),
+            // Side leg frames + contoured backrest uprights + armrests
+            boxMeshData(0.016, 0.072, 0.072, -0.102, 0.036, -0.002),
+            boxMeshData(0.016, 0.072, 0.072, 0.102, 0.036, -0.002),
+            transformGeom(boxMeshData(0.014, 0.078, 0.016), { tx: -0.102, ty: 0.108, tz: 0.036, rx: -0.14 }),
+            transformGeom(boxMeshData(0.014, 0.078, 0.016), { tx: 0.102, ty: 0.108, tz: 0.036, rx: -0.14 }),
+            boxMeshData(0.018, 0.012, 0.076, -0.108, 0.098, 0.002),
+            boxMeshData(0.018, 0.012, 0.076, 0.108, 0.098, 0.002),
           ],
         },
       ],
@@ -743,12 +1375,19 @@ function generateAllAssets() {
       [
         {
           matName: 'mat_pole',
-          color: 0x1e293b,
-          roughness: 0.48,
-          metalness: 0.65,
+          color: 0x263241,
+          roughness: 0.42,
+          metalness: 0.72,
           geoms: [
-            cylinderMeshData(0.02, 0.032, 0.75, 8, 0, 0.375, 0),
-            boxMeshData(0.12, 0.02, 0.02, 0.05, 0.74, 0),
+            // Fluted plinth collar + tapered pole + angled gooseneck bracket extending along +X
+            loftTubeMeshData([
+              { y: 0.0, rx: 0.046, rz: 0.046 },
+              { y: 0.08, rx: 0.036, rz: 0.036 },
+              { y: 0.12, rx: 0.025, rz: 0.025 },
+              { y: 0.73, rx: 0.016, rz: 0.016 },
+            ], 10),
+            transformGeom(cylinderMeshData(0.012, 0.015, 0.16, 8), { tx: 0.068, ty: 0.745, tz: 0, rz: -1.32 }),
+            boxMeshData(0.085, 0.020, 0.056, 0.145, 0.752, 0),
           ],
         },
         {
@@ -756,7 +1395,9 @@ function generateAllAssets() {
           color: 0xfef3c7,
           emissive: 0xfde68a,
           roughness: 0.2,
-          geoms: [boxMeshData(0.07, 0.025, 0.045, 0.09, 0.725, 0)],
+          geoms: [
+            boxMeshData(0.068, 0.018, 0.042, 0.145, 0.736, 0),
+          ],
         },
       ],
       'StreetLamp',
@@ -764,38 +1405,260 @@ function generateAllAssets() {
   );
 
   // 5. Buildings (Y=0 grounded, +Z entrance side)
+  // Three upgraded Warm Brazilian Contemporary reference residences matching worldRegistry.ts colliders 1:1
+  const popFence = buildPerimeterFenceGeoms(1.62, 0.16, 0.27);
+  const medFence = buildPerimeterFenceGeoms(1.74, 0.18, 0.27);
+  const condoFence = buildPerimeterFenceGeoms(1.80, 0.20, 0.27);
+
   const buildingConfigs = [
     {
       file: 'casa_popular.glb',
       name: 'CasaPopular',
       parts: [
-        { matName: 'mat_yard', color: 0x9ca38b, roughness: 0.92, geoms: [boxMeshData(1.64, 0.02, 1.64, 0, 0.01, 0)] },
-        { matName: 'mat_wall', color: 0xf3e8d6, roughness: 0.84, geoms: [boxMeshData(1.06, 0.56, 0.94, 0, 0.3, -0.08)] },
-        { matName: 'mat_roof', color: 0xb95838, roughness: 0.78, geoms: [cylinderMeshData(0.04, 0.84, 0.28, 4, 0, 0.72, -0.08)] },
-        { matName: 'mat_door', color: 0x5c3a21, roughness: 0.65, geoms: [boxMeshData(0.18, 0.36, 0.03, 0, 0.2, 0.395)] },
-        { matName: 'mat_window', color: 0x7dd3fc, roughness: 0.16, metalness: 0.2, geoms: [boxMeshData(0.22, 0.18, 0.03, -0.32, 0.34, 0.395), boxMeshData(0.22, 0.18, 0.03, 0.32, 0.34, 0.395)] },
+        {
+          matName: 'mat_yard',
+          color: 0x7ea36b,
+          roughness: 0.92,
+          geoms: [
+            boxMeshData(1.68, 0.03, 1.68, 0, 0.015, 0),
+          ],
+        },
+        {
+          matName: 'mat_plinth',
+          color: 0xc27f5c,
+          roughness: 0.86,
+          geoms: [
+            boxMeshData(0.42, 0.036, 0.92, 0, 0.034, 0.40), // Front garden walk to gate
+            boxMeshData(1.10, 0.08, 0.96, 0, 0.065, -0.08),  // Masonry plinth
+            boxMeshData(0.24, 0.04, 0.07, -0.32, 0.17, 0.425), // Planter box left
+            boxMeshData(0.24, 0.04, 0.07, 0.32, 0.17, 0.425),  // Planter box right
+          ],
+        },
+        {
+          matName: 'mat_wall',
+          color: 0xf5ebd8,
+          roughness: 0.82,
+          geoms: [
+            boxMeshData(1.06, 0.48, 0.92, 0, 0.34, -0.08),
+            boxMeshData(0.92, 0.05, 0.22, 0, 0.065, 0.44), // Front veranda step
+            ...popFence.walls,
+            ...popFence.pillars,
+          ],
+        },
+        {
+          matName: 'mat_roof',
+          color: 0xc05b3a,
+          roughness: 0.74,
+          geoms: [
+            gablePrismMeshData(1.22, 0.36, 1.08, 0, 0.58, -0.08),
+            transformGeom(boxMeshData(0.96, 0.04, 0.28), { tx: 0, ty: 0.44, tz: 0.46, rx: 0.14 }), // Veranda clay canopy
+          ],
+        },
+        {
+          matName: 'mat_wood',
+          color: 0x6f4324,
+          roughness: 0.66,
+          geoms: [
+            boxMeshData(0.18, 0.35, 0.032, 0, 0.255, 0.39), // Front wooden door at x=0
+            cylinderMeshData(0.024, 0.028, 0.34, 8, -0.36, 0.26, 0.52), // Porch post L
+            cylinderMeshData(0.024, 0.028, 0.34, 8, 0.36, 0.26, 0.52),  // Porch post R
+            // Window shutters
+            boxMeshData(0.05, 0.19, 0.025, -0.45, 0.33, 0.392),
+            boxMeshData(0.05, 0.19, 0.025, -0.19, 0.33, 0.392),
+            boxMeshData(0.05, 0.19, 0.025, 0.19, 0.33, 0.392),
+            boxMeshData(0.05, 0.19, 0.025, 0.45, 0.33, 0.392),
+            ...popFence.gate,
+          ],
+        },
+        {
+          matName: 'mat_window',
+          color: 0x93c5fd,
+          roughness: 0.15,
+          metalness: 0.22,
+          geoms: [
+            boxMeshData(0.20, 0.18, 0.028, -0.32, 0.33, 0.388),
+            boxMeshData(0.20, 0.18, 0.028, 0.32, 0.33, 0.388),
+            boxMeshData(0.22, 0.16, 0.028, -0.535, 0.34, -0.08),
+            boxMeshData(0.22, 0.16, 0.028, 0.535, 0.34, -0.08),
+          ],
+        },
+        {
+          matName: 'mat_garden',
+          color: 0x4b7f36,
+          roughness: 0.88,
+          geoms: [
+            sculptedEllipsoidMeshData(0.14, 0.10, 0.14, 6, 8, -0.58, 0.10, 0.58),
+            sculptedEllipsoidMeshData(0.16, 0.12, 0.15, 6, 8, 0.58, 0.11, -0.48),
+          ],
+        },
       ],
     },
     {
       file: 'casa_media.glb',
       name: 'CasaMedia',
       parts: [
-        { matName: 'mat_yard', color: 0x8ea87f, roughness: 0.9, geoms: [boxMeshData(1.74, 0.02, 1.74, 0, 0.01, 0)] },
-        { matName: 'mat_wall', color: 0xf8f3eb, roughness: 0.8, geoms: [boxMeshData(1.32, 0.74, 1.06, 0.06, 0.39, -0.04)] },
-        { matName: 'mat_roof', color: 0x475569, roughness: 0.68, geoms: [boxMeshData(1.42, 0.1, 1.16, 0.06, 0.8, -0.04)] },
-        { matName: 'mat_door', color: 0x451a03, roughness: 0.62, geoms: [boxMeshData(0.2, 0.38, 0.03, 0, 0.21, 0.5)] },
-        { matName: 'mat_window', color: 0x93c5fd, roughness: 0.15, metalness: 0.25, geoms: [boxMeshData(0.32, 0.22, 0.03, 0.42, 0.52, 0.5), boxMeshData(0.32, 0.22, 0.03, -0.34, 0.52, 0.5)] },
+        {
+          matName: 'mat_yard',
+          color: 0x789c62,
+          roughness: 0.9,
+          geoms: [
+            boxMeshData(1.76, 0.03, 1.76, 0, 0.015, 0),
+          ],
+        },
+        {
+          matName: 'mat_driveway',
+          color: 0xcbd5e1,
+          roughness: 0.84,
+          geoms: [
+            boxMeshData(0.46, 0.04, 1.18, 0.46, 0.035, 0.24), // Carport apron
+            boxMeshData(0.40, 0.04, 0.62, 0.0, 0.035, 0.54),  // Entry walk to x=0 gate
+            boxMeshData(1.12, 0.10, 1.08, -0.14, 0.08, -0.04),
+            ...medFence.pillars,
+          ],
+        },
+        {
+          matName: 'mat_wall',
+          color: 0xf7efe3,
+          roughness: 0.8,
+          geoms: [
+            boxMeshData(1.06, 0.72, 1.04, -0.14, 0.48, -0.04), // Main two-story volume
+            boxMeshData(0.44, 0.42, 0.84, 0.46, 0.25, 0.06),   // Garage/carport wing
+            boxMeshData(0.84, 0.05, 0.22, -0.14, 0.49, 0.54),  // Upper balcony deck
+            ...medFence.walls,
+          ],
+        },
+        {
+          matName: 'mat_roof',
+          color: 0xb95838,
+          roughness: 0.74,
+          geoms: [
+            gablePrismMeshData(1.20, 0.40, 1.18, -0.14, 0.84, -0.04),
+            boxMeshData(0.50, 0.05, 0.90, 0.46, 0.48, 0.06), // Carport cornice
+          ],
+        },
+        {
+          matName: 'mat_wood',
+          color: 0x7c4926,
+          roughness: 0.65,
+          geoms: [
+            boxMeshData(0.20, 0.36, 0.034, 0, 0.27, 0.485), // Front wooden door centered at x=0
+            // Pergola timber beams over carport terrace
+            boxMeshData(0.46, 0.035, 0.045, 0.46, 0.525, -0.22),
+            boxMeshData(0.46, 0.035, 0.045, 0.46, 0.525, 0.0),
+            boxMeshData(0.46, 0.035, 0.045, 0.46, 0.525, 0.22),
+            boxMeshData(0.46, 0.035, 0.045, 0.46, 0.525, 0.42),
+            // Front porch timber pillars
+            cylinderMeshData(0.025, 0.028, 0.40, 8, -0.44, 0.28, 0.54),
+            cylinderMeshData(0.025, 0.028, 0.40, 8, 0.16, 0.28, 0.54),
+            // Garage metallic/wood slats
+            boxMeshData(0.36, 0.32, 0.035, 0.46, 0.22, 0.485),
+            ...medFence.gate,
+          ],
+        },
+        {
+          matName: 'mat_window',
+          color: 0x93c5fd,
+          roughness: 0.14,
+          metalness: 0.25,
+          geoms: [
+            boxMeshData(0.68, 0.24, 0.03, -0.14, 0.67, 0.482),  // Upper balcony window
+            boxMeshData(0.76, 0.12, 0.024, -0.14, 0.57, 0.64),  // Glass balcony balustrade
+            boxMeshData(0.26, 0.20, 0.03, -0.36, 0.29, 0.482),  // Lower front window
+          ],
+        },
+        {
+          matName: 'mat_garden',
+          color: 0x457933,
+          roughness: 0.88,
+          geoms: [
+            sculptedEllipsoidMeshData(0.18, 0.12, 0.16, 6, 8, -0.58, 0.11, 0.58),
+            sculptedEllipsoidMeshData(0.20, 0.16, 0.18, 6, 8, -0.62, 0.14, -0.56),
+          ],
+        },
       ],
     },
     {
       file: 'condominio.glb',
       name: 'Condominio',
       parts: [
-        { matName: 'mat_plinth', color: 0xd6d3cd, roughness: 0.86, geoms: [boxMeshData(1.78, 0.03, 1.78, 0, 0.015, 0)] },
-        { matName: 'mat_tower', color: 0xe7dfd3, roughness: 0.78, geoms: [boxMeshData(1.48, 1.48, 1.18, 0, 0.77, -0.1)] },
-        { matName: 'mat_trim', color: 0x334155, roughness: 0.55, metalness: 0.25, geoms: [boxMeshData(1.54, 0.1, 1.24, 0, 1.54, -0.1), boxMeshData(0.42, 0.08, 0.32, 0, 0.42, 0.54)] },
-        { matName: 'mat_door', color: 0x1e293b, roughness: 0.4, geoms: [boxMeshData(0.28, 0.38, 0.04, 0, 0.21, 0.5)] },
-        { matName: 'mat_glass', color: 0x60a5fa, roughness: 0.14, metalness: 0.3, geoms: [boxMeshData(1.22, 0.88, 0.03, 0, 0.96, 0.5)] },
+        {
+          matName: 'mat_plinth',
+          color: 0xd6d3cd,
+          roughness: 0.86,
+          geoms: [
+            boxMeshData(1.82, 0.04, 1.82, 0, 0.02, 0),
+            boxMeshData(0.46, 0.04, 0.08, 0, 0.41, 0.62), // Elevated portico canopy overhead (leaves ground walkway clear)
+            ...condoFence.pillars,
+          ],
+        },
+        {
+          matName: 'mat_tower',
+          color: 0xf1e8da,
+          roughness: 0.78,
+          geoms: [
+            boxMeshData(0.58, 1.38, 1.12, -0.44, 0.73, -0.12), // West residential block
+            boxMeshData(0.58, 1.38, 1.12, 0.44, 0.73, -0.12),  // East residential block
+            boxMeshData(0.36, 1.16, 0.86, 0, 0.62, -0.22),     // Recessed central atrium
+            // Protruding floor slab balconies
+            boxMeshData(0.46, 0.045, 0.12, -0.44, 0.58, 0.49),
+            boxMeshData(0.46, 0.045, 0.12, -0.44, 0.98, 0.49),
+            boxMeshData(0.46, 0.045, 0.12, 0.44, 0.58, 0.49),
+            boxMeshData(0.46, 0.045, 0.12, 0.44, 0.98, 0.49),
+            ...condoFence.walls,
+          ],
+        },
+        {
+          matName: 'mat_roof',
+          color: 0xb85838,
+          roughness: 0.74,
+          geoms: [
+            gablePrismMeshData(0.66, 0.24, 1.20, -0.44, 1.42, -0.12),
+            gablePrismMeshData(0.66, 0.24, 1.20, 0.44, 1.42, -0.12),
+            boxMeshData(0.44, 0.06, 0.94, 0, 1.22, -0.22),
+          ],
+        },
+        {
+          matName: 'mat_wood',
+          color: 0x7c4926,
+          roughness: 0.65,
+          geoms: [
+            // Portico side columns (outside central |x| <= 0.22 walkway)
+            cylinderMeshData(0.025, 0.028, 0.36, 8, -0.20, 0.21, 0.62),
+            cylinderMeshData(0.025, 0.028, 0.36, 8, 0.20, 0.21, 0.62),
+            // Vertical timber brise-soleil screens
+            boxMeshData(0.03, 0.78, 0.04, -0.68, 0.82, 0.45),
+            boxMeshData(0.03, 0.78, 0.04, 0.68, 0.82, 0.45),
+            boxMeshData(0.24, 0.34, 0.035, 0, 0.21, 0.22), // Atrium central wooden entrance doors
+            ...condoFence.gate,
+          ],
+        },
+        {
+          matName: 'mat_glass',
+          color: 0x7dd3fc,
+          roughness: 0.14,
+          metalness: 0.26,
+          geoms: [
+            boxMeshData(0.44, 0.76, 0.03, -0.44, 0.82, 0.445),
+            boxMeshData(0.44, 0.76, 0.03, 0.44, 0.82, 0.445),
+            boxMeshData(0.24, 0.72, 0.03, 0, 0.76, 0.22),
+            // Balcony glass railings
+            boxMeshData(0.44, 0.10, 0.02, -0.44, 0.65, 0.54),
+            boxMeshData(0.44, 0.10, 0.02, -0.44, 1.05, 0.54),
+            boxMeshData(0.44, 0.10, 0.02, 0.44, 0.65, 0.54),
+            boxMeshData(0.44, 0.10, 0.02, 0.44, 1.05, 0.54),
+          ],
+        },
+        {
+          matName: 'mat_garden',
+          color: 0x4b7f36,
+          roughness: 0.88,
+          geoms: [
+            boxMeshData(0.26, 0.07, 0.22, -0.52, 0.075, 0.58),
+            boxMeshData(0.26, 0.07, 0.22, 0.52, 0.075, 0.58),
+            sculptedEllipsoidMeshData(0.14, 0.12, 0.14, 6, 8, -0.52, 0.15, 0.58),
+            sculptedEllipsoidMeshData(0.14, 0.12, 0.14, 6, 8, 0.52, 0.15, 0.58),
+          ],
+        },
       ],
     },
     {
@@ -838,7 +1701,7 @@ function generateAllAssets() {
         { matName: 'mat_steps', color: 0xe2e8f0, roughness: 0.8, geoms: [boxMeshData(1.82, 0.05, 1.72, 0, 0.025, 0)] },
         { matName: 'mat_wall', color: 0xf8fafc, roughness: 0.72, geoms: [boxMeshData(1.52, 1.08, 1.14, 0, 0.59, -0.08)] },
         { matName: 'mat_columns', color: 0xcbd5e1, roughness: 0.6, geoms: [cylinderMeshData(0.05, 0.055, 0.85, 8, -0.45, 0.48, 0.54), cylinderMeshData(0.05, 0.055, 0.85, 8, -0.18, 0.48, 0.54), cylinderMeshData(0.05, 0.055, 0.85, 8, 0.18, 0.48, 0.54), cylinderMeshData(0.05, 0.055, 0.85, 8, 0.45, 0.48, 0.54)] },
-        { matName: 'mat_dome', color: 0x496b57, roughness: 0.45, metalness: 0.35, geoms: [boxMeshData(1.58, 0.12, 1.24, 0, 1.18, -0.04), sphereMeshData(0.32, 8, 10, 0, 1.32, -0.08)] },
+        { matName: 'mat_dome', color: 0x496b57, roughness: 0.45, metalness: 0.35, geoms: [boxMeshData(1.58, 0.12, 1.24, 0, 1.18, -0.04), sculptedEllipsoidMeshData(0.32, 0.3, 0.32, 8, 10, 0, 1.32, -0.08)] },
         { matName: 'mat_door', color: 0x334155, roughness: 0.45, geoms: [boxMeshData(0.3, 0.44, 0.04, 0, 0.27, 0.5)] },
       ],
     },
@@ -850,9 +1713,33 @@ function generateAllAssets() {
         { matName: 'mat_stone', color: 0xd6d3c9, roughness: 0.84, geoms: [cylinderMeshData(0.46, 0.48, 0.03, 16, 0, 0.025, 0), boxMeshData(0.36, 0.026, 1.86, 0, 0.022, 0), boxMeshData(1.86, 0.026, 0.36, 0, 0.022, 0)] },
         { matName: 'mat_fountain', color: 0xe2e8f0, roughness: 0.6, geoms: [cylinderMeshData(0.18, 0.2, 0.14, 14, 0, 0.09, 0), cylinderMeshData(0.04, 0.05, 0.28, 10, 0, 0.22, 0)] },
         { matName: 'mat_water', color: 0x38bdf8, roughness: 0.12, metalness: 0.15, geoms: [cylinderMeshData(0.15, 0.15, 0.04, 14, 0, 0.15, 0)] },
-        { matName: 'mat_benches', color: 0x9a6b42, roughness: 0.78, geoms: [boxMeshData(0.24, 0.05, 0.075, 0, 0.06, 0.5), boxMeshData(0.24, 0.05, 0.075, 0, 0.06, -0.5), boxMeshData(0.075, 0.05, 0.24, 0.5, 0.06, 0), boxMeshData(0.075, 0.05, 0.24, -0.5, 0.06, 0)] },
-        { matName: 'mat_trunks', color: 0x62442c, roughness: 0.92, geoms: [cylinderMeshData(0.04, 0.06, 0.42, 6, -0.6, 0.22, -0.6), cylinderMeshData(0.04, 0.06, 0.42, 6, 0.6, 0.22, -0.6), cylinderMeshData(0.04, 0.06, 0.42, 6, -0.6, 0.22, 0.6), cylinderMeshData(0.04, 0.06, 0.42, 6, 0.6, 0.22, 0.6)] },
-        { matName: 'mat_foliage', color: 0x4a7f3c, roughness: 0.85, geoms: [sphereMeshData(0.22, 6, 8, -0.6, 0.54, -0.6), sphereMeshData(0.22, 6, 8, 0.6, 0.54, -0.6), sphereMeshData(0.22, 6, 8, -0.6, 0.54, 0.6), sphereMeshData(0.22, 6, 8, 0.6, 0.54, 0.6)] },
+        { matName: 'mat_benches', color: 0x9a6b42, roughness: 0.78, geoms: [boxMeshData(0.24, 0.02, 0.075, 0, 0.074, 0.5), boxMeshData(0.24, 0.05, 0.016, 0, 0.115, 0.535), boxMeshData(0.24, 0.02, 0.075, 0, 0.074, -0.5), boxMeshData(0.24, 0.05, 0.016, 0, 0.115, -0.535), boxMeshData(0.075, 0.02, 0.24, 0.5, 0.074, 0), boxMeshData(0.016, 0.05, 0.24, 0.535, 0.115, 0), boxMeshData(0.075, 0.02, 0.24, -0.5, 0.074, 0), boxMeshData(0.016, 0.05, 0.24, -0.535, 0.115, 0)] },
+        {
+          matName: 'mat_trunks',
+          color: 0x5c3f28,
+          roughness: 0.92,
+          geoms: [
+            cylinderMeshData(0.036, 0.058, 0.42, 8, -0.6, 0.22, -0.6),
+            cylinderMeshData(0.036, 0.058, 0.42, 8, 0.6, 0.22, -0.6),
+            cylinderMeshData(0.036, 0.058, 0.42, 8, -0.6, 0.22, 0.6),
+            cylinderMeshData(0.036, 0.058, 0.42, 8, 0.6, 0.22, 0.6),
+          ],
+        },
+        {
+          matName: 'mat_foliage',
+          color: 0x4a7f3c,
+          roughness: 0.85,
+          geoms: [
+            sculptedEllipsoidMeshData(0.24, 0.18, 0.23, 7, 10, -0.6, 0.52, -0.6, ipeDeform(1.2)),
+            sculptedEllipsoidMeshData(0.18, 0.14, 0.18, 6, 8, -0.52, 0.58, -0.54, ipeDeform(2.3)),
+            sculptedEllipsoidMeshData(0.24, 0.18, 0.23, 7, 10, 0.6, 0.52, -0.6, ipeDeform(3.4)),
+            sculptedEllipsoidMeshData(0.18, 0.14, 0.18, 6, 8, 0.53, 0.58, -0.53, ipeDeform(4.5)),
+            sculptedEllipsoidMeshData(0.24, 0.18, 0.23, 7, 10, -0.6, 0.52, 0.6, ipeDeform(5.6)),
+            sculptedEllipsoidMeshData(0.18, 0.14, 0.18, 6, 8, -0.53, 0.58, 0.53, ipeDeform(6.7)),
+            sculptedEllipsoidMeshData(0.24, 0.18, 0.23, 7, 10, 0.6, 0.52, 0.6, ipeDeform(7.8)),
+            sculptedEllipsoidMeshData(0.18, 0.14, 0.18, 6, 8, 0.52, 0.58, 0.52, ipeDeform(8.9)),
+          ],
+        },
       ],
     },
   ];
@@ -862,7 +1749,7 @@ function generateAllAssets() {
     fs.writeFileSync(path.join(OUT_DIR, 'buildings', cfg.file), buf);
   }
 
-  console.log('Generated local GLB assets successfully under public/assets/models/');
+  console.log('Generated stylized sculpted local GLB assets under public/assets/models/');
 }
 
 generateAllAssets();

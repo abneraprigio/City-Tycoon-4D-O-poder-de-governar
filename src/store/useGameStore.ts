@@ -37,6 +37,8 @@ import {
   TimePreset,
   TrafficSignalNode,
   TransitLine,
+  TutorialProgress,
+  TutorialStepId,
   Workplace,
   ZoningType,
 } from '../types/game';
@@ -89,6 +91,7 @@ simScheduler.register('stats', 0.45);
 
 const trafficSystemRuntime: TrafficSystemState = createInitialTrafficState();
 let citizenBatchCursor = 0;
+let pendingNeedsCalendarHours = 0;
 
 export function getNavigationCache(): UrbanNavigationCache {
   return navCache;
@@ -331,8 +334,10 @@ export interface GameState {
   thematicVersion: number; // increments when thematic tile colors need sync
   simAlpha: number; // 0..1 interpolation alpha for 60 FPS visual smoothing
   simStats: CitySimulationStats;
+  tutorialProgress: TutorialProgress;
 
   // Actions
+  markTutorialStep: (step: TutorialStepId) => void;
   advanceSimulation: (dtSeconds: number) => void;
   setSpeed: (speed: SpeedValue) => void;
   setTimeConfig: (partial: Partial<GameTimeConfig>) => void;
@@ -1305,6 +1310,56 @@ if (hadCorruptedLocalSave) {
 const bootState = hydratedLocal || buildFreshCityState();
 const detectedCaps = detectGraphicsCapabilities();
 const GFX_STORAGE_KEY = 'city_tycoon_4d_gfx_v1';
+const TUTORIAL_PROGRESS_KEY = 'city_tycoon_tutorial_progress_v1';
+
+function createEmptyTutorialProgress(): TutorialProgress {
+  return {
+    cameraMoved: false,
+    citizenInspected: false,
+    roadBuilt: false,
+    residenceBuilt: false,
+    demandChecked: false,
+    adminDecisionMade: false,
+  };
+}
+
+function loadTutorialProgress(): TutorialProgress {
+  const base = createEmptyTutorialProgress();
+  try {
+    if (typeof localStorage === 'undefined') return base;
+    const raw = localStorage.getItem(TUTORIAL_PROGRESS_KEY);
+    if (!raw) return base;
+    const parsed = JSON.parse(raw) as Partial<TutorialProgress>;
+    return {
+      cameraMoved: Boolean(parsed.cameraMoved),
+      citizenInspected: Boolean(parsed.citizenInspected),
+      roadBuilt: Boolean(parsed.roadBuilt),
+      residenceBuilt: Boolean(parsed.residenceBuilt),
+      demandChecked: Boolean(parsed.demandChecked),
+      adminDecisionMade: Boolean(parsed.adminDecisionMade),
+    };
+  } catch {
+    return base;
+  }
+}
+
+function persistTutorialProgress(progress: TutorialProgress): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(TUTORIAL_PROGRESS_KEY, JSON.stringify(progress));
+    }
+  } catch {
+    // Ignore storage write errors
+  }
+}
+
+function withTutorialStep(cur: TutorialProgress, step: TutorialStepId): TutorialProgress {
+  if (cur[step]) return cur;
+  const next = { ...cur, [step]: true };
+  persistTutorialProgress(next);
+  return next;
+}
+
 const savedGraphicsQuality = (() => {
   try {
     if (typeof localStorage === 'undefined') return null;
@@ -1356,6 +1411,13 @@ export const useGameStore = create<GameState>((set, get) => ({
   gridVersion: 1,
   thematicVersion: 1,
   simAlpha: 0,
+  tutorialProgress: loadTutorialProgress(),
+
+  markTutorialStep: (step) =>
+    set((s) => {
+      if (s.tutorialProgress[step]) return s;
+      return { tutorialProgress: withTutorialStep(s.tutorialProgress, step) };
+    }),
 
   showToast: (text, tone = 'info') => {
     set({ toast: { id: `${Date.now()}_${Math.random()}`, text, tone } });
@@ -1530,6 +1592,8 @@ export const useGameStore = create<GameState>((set, get) => ({
   setActiveLeftTab: (tab) =>
     set((s) => ({
       activeLeftTab: s.activeLeftTab === tab ? null : tab,
+      tutorialProgress:
+        tab === 'indicators' ? withTutorialStep(s.tutorialProgress, 'demandChecked') : s.tutorialProgress,
     })),
 
   toggleZenMode: () => set((s) => ({ zenMode: !s.zenMode })),
@@ -1586,10 +1650,13 @@ export const useGameStore = create<GameState>((set, get) => ({
     })),
 
   selectCitizen: (citizenId) =>
-    set({
+    set((s) => ({
       selectedCitizenId: citizenId,
       selectedTileCoords: null,
-    }),
+      tutorialProgress: citizenId
+        ? withTutorialStep(s.tutorialProgress, 'citizenInspected')
+        : s.tutorialProgress,
+    })),
 
   followCitizen: (citizenId) =>
     set((s) => ({
@@ -1632,6 +1699,7 @@ export const useGameStore = create<GameState>((set, get) => ({
   advanceToMonthEnd: () => {
     const state = get();
     if (state.endGameReport || state.activeEvent) return;
+    pendingNeedsCalendarHours = 0;
     const remainingDays = Math.max(1, 31 - state.day);
     stepBuildingLifecycles(
       state.tiles,
@@ -1710,6 +1778,7 @@ export const useGameStore = create<GameState>((set, get) => ({
 
     const dueChannels = simScheduler.advance(totalPhysicalDt);
     const runNeedsAndStructure = dueChannels.has('needs');
+    pendingNeedsCalendarHours += calendarHoursDelta;
 
     const safeSecondsPerDay = clampNum(state.timeConfig.secondsPerDay || 180, 60, 300);
     let newAcc = state.dayAccumulator + calendarSimSeconds;
@@ -1742,6 +1811,7 @@ export const useGameStore = create<GameState>((set, get) => ({
       }
 
       const stepHour = (state.hourOfDay + stepCalendarHours * (step + 1)) % 24;
+      const runNeedsThisStep = runNeedsAndStructure && step === 0;
       const ecoStep = stepCitizenEcosystem({
         tiles: state.tiles,
         citizens: nextCitizens,
@@ -1753,13 +1823,17 @@ export const useGameStore = create<GameState>((set, get) => ({
         year: state.year,
         physicalDt: stepPhysicalDt,
         calendarHoursDelta: stepCalendarHours,
+        needsCalendarHoursDelta: runNeedsThisStep ? pendingNeedsCalendarHours : 0,
         timeConfig: state.timeConfig,
         indicators: state.indicators,
         economy: state.economy,
         batchCursor: citizenBatchCursor,
-        runNeedsAndStructure: runNeedsAndStructure && step === 0,
+        runNeedsAndStructure: runNeedsThisStep,
         vehicles: trafficSystemRuntime.vehicles,
       });
+      if (runNeedsThisStep) {
+        pendingNeedsCalendarHours = 0;
+      }
       ecoHouseholds = ecoStep.households;
       ecoWorkplaces = ecoStep.workplaces;
       citizenBatchCursor = ecoStep.nextBatchCursor;
@@ -2056,6 +2130,7 @@ export const useGameStore = create<GameState>((set, get) => ({
           tiles,
           economy,
           buildUndoStack: [...s.buildUndoStack.slice(-14), undoEntry],
+          tutorialProgress: withTutorialStep(s.tutorialProgress, 'roadBuilt'),
           gridVersion: s.gridVersion + 1,
           thematicVersion: s.thematicVersion + 1,
         }));
@@ -2165,6 +2240,12 @@ export const useGameStore = create<GameState>((set, get) => ({
         pollution: grid.avgPollution,
       };
 
+      const isResidence =
+        def.id === 'casa_popular' ||
+        def.id === 'casa_media' ||
+        def.id === 'condominio' ||
+        def.id === 'predio_residencial';
+
       set((s) => ({
         tiles,
         citizens: updatedCitizens,
@@ -2174,6 +2255,9 @@ export const useGameStore = create<GameState>((set, get) => ({
         indicators,
         buildUndoStack: [...s.buildUndoStack.slice(-14), undoEntry],
         selectedTileCoords: { x, z },
+        tutorialProgress: isResidence
+          ? withTutorialStep(s.tutorialProgress, 'residenceBuilt')
+          : s.tutorialProgress,
         gridVersion: s.gridVersion + 1,
         thematicVersion: s.thematicVersion + 1,
       }));
@@ -2433,6 +2517,7 @@ export const useGameStore = create<GameState>((set, get) => ({
     set((s) => ({
       tiles,
       economy,
+      tutorialProgress: withTutorialStep(s.tutorialProgress, 'adminDecisionMade'),
       gridVersion: s.gridVersion + 1,
       thematicVersion: s.thematicVersion + 1,
     }));
@@ -2483,6 +2568,7 @@ export const useGameStore = create<GameState>((set, get) => ({
     set((s) => ({
       tiles,
       economy,
+      tutorialProgress: withTutorialStep(s.tutorialProgress, 'adminDecisionMade'),
       gridVersion: s.gridVersion + 1,
       thematicVersion: s.thematicVersion + 1,
     }));
@@ -2567,6 +2653,7 @@ export const useGameStore = create<GameState>((set, get) => ({
         },
       ],
       news: [newsItem, ...s.news].slice(0, 40),
+      tutorialProgress: withTutorialStep(s.tutorialProgress, 'adminDecisionMade'),
       gridVersion: s.gridVersion + 1,
       thematicVersion: s.thematicVersion + 1,
     }));
@@ -2639,6 +2726,7 @@ export const useGameStore = create<GameState>((set, get) => ({
         },
         ...s.news,
       ].slice(0, 40),
+      tutorialProgress: withTutorialStep(s.tutorialProgress, 'adminDecisionMade'),
       gridVersion: s.gridVersion + 1,
       thematicVersion: s.thematicVersion + 1,
     }));
@@ -2648,6 +2736,7 @@ export const useGameStore = create<GameState>((set, get) => ({
   updateTaxRates: (partial) =>
     set((s) => ({
       economy: { ...s.economy, ...partial },
+      tutorialProgress: withTutorialStep(s.tutorialProgress, 'adminDecisionMade'),
     })),
 
   updateBudgets: (partial) =>
@@ -2658,6 +2747,7 @@ export const useGameStore = create<GameState>((set, get) => ({
       return {
         economy,
         tiles,
+        tutorialProgress: withTutorialStep(s.tutorialProgress, 'adminDecisionMade'),
         thematicVersion: s.thematicVersion + 1,
       };
     }),
@@ -2719,6 +2809,7 @@ export const useGameStore = create<GameState>((set, get) => ({
       politics,
       indicators,
       tiles,
+      tutorialProgress: withTutorialStep(s.tutorialProgress, 'adminDecisionMade'),
       thematicVersion: s.thematicVersion + 1,
       decisionLogs: [
         ...s.decisionLogs,
@@ -2755,6 +2846,7 @@ export const useGameStore = create<GameState>((set, get) => ({
     set((s) => ({
       economy: { ...s.economy, treasury: s.economy.treasury - cost },
       politics: { ...s.politics, councilors, councilSupport: newSupport },
+      tutorialProgress: withTutorialStep(s.tutorialProgress, 'adminDecisionMade'),
     }));
     state.showToast(`Apoio na Câmara Municipal elevado para ${newSupport}%.`, 'success');
   },
@@ -2838,6 +2930,7 @@ export const useGameStore = create<GameState>((set, get) => ({
   startNewCity: (cityName = 'Nova Aurora', mayorName = 'Prefeito(a) Silva') => {
     clearCityLocal();
     simClock.reset();
+    pendingNeedsCalendarHours = 0;
     const fresh = buildFreshCityState(cityName, mayorName);
     set((s) => ({
       ...fresh,
@@ -2890,6 +2983,7 @@ export const useGameStore = create<GameState>((set, get) => ({
       return false;
     }
     simClock.reset();
+    pendingNeedsCalendarHours = 0;
     set((s) => ({
       ...hydrated,
       selectedTileCoords: null,

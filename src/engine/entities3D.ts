@@ -204,8 +204,12 @@ interface HumanoidRig {
   citizenId: string;
   leftLegPivot: THREE.Group;
   rightLegPivot: THREE.Group;
+  leftShinPivot: THREE.Group;
+  rightShinPivot: THREE.Group;
   leftArmPivot: THREE.Group;
   rightArmPivot: THREE.Group;
+  leftForeArmPivot: THREE.Group;
+  rightForeArmPivot: THREE.Group;
   headMesh: THREE.Mesh;
   hairMesh: THREE.Mesh;
   bunMesh: THREE.Mesh;
@@ -215,8 +219,12 @@ interface HumanoidRig {
   torsoMesh: THREE.Mesh;
   leftLegMesh: THREE.Mesh;
   rightLegMesh: THREE.Mesh;
+  leftShinMesh: THREE.Mesh;
+  rightShinMesh: THREE.Mesh;
   leftArmMesh: THREE.Mesh;
   rightArmMesh: THREE.Mesh;
+  leftForeArmMesh: THREE.Mesh;
+  rightForeArmMesh: THREE.Mesh;
   hatMat: THREE.MeshStandardMaterial;
   backpackMat: THREE.MeshStandardMaterial;
 }
@@ -263,7 +271,9 @@ function buildHumanoidAnimationClips(): Record<CitizenAnimState, THREE.Animation
   const makeCycle = (
     name: string,
     legAmp: number,
+    kneeSwing: number,
     armAmp: number,
+    elbowBend: number,
     bobAmp: number,
     armBias = 0,
     legBias = 0,
@@ -271,31 +281,59 @@ function buildHumanoidAnimationClips(): Record<CitizenAnimState, THREE.Animation
   ) => {
     const lLeg = new THREE.NumberKeyframeTrack('leftLeg.rotation[x]', times3, [
       legBias,
-      legBias + legAmp,
-      legBias,
       legBias - legAmp,
+      legBias,
+      legBias + legAmp,
       legBias,
     ]);
     const rLeg = new THREE.NumberKeyframeTrack('rightLeg.rotation[x]', times3, [
       legBias,
-      legBias - legAmp,
-      legBias,
       legBias + legAmp,
       legBias,
+      legBias - legAmp,
+      legBias,
+    ]);
+    const lShin = new THREE.NumberKeyframeTrack('leftShin.rotation[x]', times3, [
+      kneeSwing * 0.4,
+      kneeSwing * 0.2,
+      kneeSwing * 0.1,
+      kneeSwing,
+      kneeSwing * 0.4,
+    ]);
+    const rShin = new THREE.NumberKeyframeTrack('rightShin.rotation[x]', times3, [
+      kneeSwing * 0.1,
+      kneeSwing,
+      kneeSwing * 0.4,
+      kneeSwing * 0.2,
+      kneeSwing * 0.1,
     ]);
     const lArm = new THREE.NumberKeyframeTrack('leftArm.rotation[x]', times3, [
       armBias,
-      armBias - armAmp,
-      armBias,
       armBias + armAmp,
+      armBias,
+      armBias - armAmp,
       armBias,
     ]);
     const rArm = new THREE.NumberKeyframeTrack('rightArm.rotation[x]', times3, [
       armBias,
-      armBias + armAmp,
-      armBias,
       armBias - armAmp,
       armBias,
+      armBias + armAmp,
+      armBias,
+    ]);
+    const lFore = new THREE.NumberKeyframeTrack('leftForeArm.rotation[x]', times3, [
+      elbowBend,
+      elbowBend + 0.08,
+      elbowBend,
+      elbowBend - 0.14,
+      elbowBend,
+    ]);
+    const rFore = new THREE.NumberKeyframeTrack('rightForeArm.rotation[x]', times3, [
+      elbowBend,
+      elbowBend - 0.14,
+      elbowBend,
+      elbowBend + 0.08,
+      elbowBend,
     ]);
     const bodyBob = new THREE.NumberKeyframeTrack('bodyRoot.position[y]', times3, [
       bodyBaseY,
@@ -304,29 +342,45 @@ function buildHumanoidAnimationClips(): Record<CitizenAnimState, THREE.Animation
       bodyBaseY + bobAmp,
       bodyBaseY,
     ]);
-    return new THREE.AnimationClip(name, 1.0, [lLeg, rLeg, lArm, rArm, bodyBob]);
+    return new THREE.AnimationClip(name, 1.0, [lLeg, rLeg, lShin, rShin, lArm, rArm, lFore, rFore, bodyBob]);
   };
 
   const standUpClip = new THREE.AnimationClip('StandUp', 0.65, [
-    new THREE.NumberKeyframeTrack('leftLeg.rotation[x]', [0, 0.25, 0.5, 0.65], [-1.32, -0.75, -0.2, 0]),
-    new THREE.NumberKeyframeTrack('rightLeg.rotation[x]', [0, 0.25, 0.5, 0.65], [-1.32, -0.75, -0.2, 0]),
-    new THREE.NumberKeyframeTrack('leftArm.rotation[x]', [0, 0.25, 0.5, 0.65], [-0.35, -0.5, -0.2, 0]),
-    new THREE.NumberKeyframeTrack('rightArm.rotation[x]', [0, 0.25, 0.5, 0.65], [-0.35, -0.5, -0.2, 0]),
-    new THREE.NumberKeyframeTrack('bodyRoot.position[y]', [0, 0.25, 0.5, 0.65], [-0.02, -0.01, 0, 0]),
+    new THREE.NumberKeyframeTrack('leftLeg.rotation[x]', [0, 0.25, 0.5, 0.65], [-1.38, -0.82, -0.25, 0]),
+    new THREE.NumberKeyframeTrack('rightLeg.rotation[x]', [0, 0.25, 0.5, 0.65], [-1.38, -0.82, -0.25, 0]),
+    new THREE.NumberKeyframeTrack('leftShin.rotation[x]', [0, 0.25, 0.5, 0.65], [1.35, 0.9, 0.3, 0]),
+    new THREE.NumberKeyframeTrack('rightShin.rotation[x]', [0, 0.25, 0.5, 0.65], [1.35, 0.9, 0.3, 0]),
+    new THREE.NumberKeyframeTrack('leftArm.rotation[x]', [0, 0.25, 0.5, 0.65], [-0.25, -0.45, -0.18, 0]),
+    new THREE.NumberKeyframeTrack('rightArm.rotation[x]', [0, 0.25, 0.5, 0.65], [-0.25, -0.45, -0.18, 0]),
+    new THREE.NumberKeyframeTrack('leftForeArm.rotation[x]', [0, 0.25, 0.5, 0.65], [-0.55, -0.4, -0.2, -0.1]),
+    new THREE.NumberKeyframeTrack('rightForeArm.rotation[x]', [0, 0.25, 0.5, 0.65], [-0.55, -0.4, -0.2, -0.1]),
+    new THREE.NumberKeyframeTrack('bodyRoot.position[y]', [0, 0.25, 0.5, 0.65], [-0.03, -0.015, 0, 0]),
+  ]);
+
+  const sitClip = new THREE.AnimationClip('Sit', 1.0, [
+    new THREE.NumberKeyframeTrack('leftLeg.rotation[x]', times3, [-1.4, -1.38, -1.4, -1.38, -1.4]),
+    new THREE.NumberKeyframeTrack('rightLeg.rotation[x]', times3, [-1.4, -1.38, -1.4, -1.38, -1.4]),
+    new THREE.NumberKeyframeTrack('leftShin.rotation[x]', times3, [1.38, 1.36, 1.38, 1.36, 1.38]),
+    new THREE.NumberKeyframeTrack('rightShin.rotation[x]', times3, [1.38, 1.36, 1.38, 1.36, 1.38]),
+    new THREE.NumberKeyframeTrack('leftArm.rotation[x]', times3, [-0.24, -0.21, -0.24, -0.22, -0.24]),
+    new THREE.NumberKeyframeTrack('rightArm.rotation[x]', times3, [-0.24, -0.22, -0.24, -0.21, -0.24]),
+    new THREE.NumberKeyframeTrack('leftForeArm.rotation[x]', times3, [-0.58, -0.52, -0.58, -0.54, -0.58]),
+    new THREE.NumberKeyframeTrack('rightForeArm.rotation[x]', times3, [-0.58, -0.54, -0.58, -0.52, -0.58]),
+    new THREE.NumberKeyframeTrack('bodyRoot.position[y]', times3, [-0.032, -0.03, -0.032, -0.03, -0.032]),
   ]);
 
   return {
-    Idle: makeCycle('Idle', 0.015, 0.035, 0.004, 0),
-    Wait: makeCycle('Wait', 0.0, 0.045, 0.003, -0.14),
-    Sit: makeCycle('Sit', 0.0, 0.03, 0.0, -0.35, -1.35, -0.02),
+    Idle: makeCycle('Idle', 0.012, 0.05, 0.03, -0.14, 0.004, 0),
+    Wait: makeCycle('Wait', 0.0, 0.04, 0.045, -0.24, 0.003, -0.14),
+    Sit: sitClip,
     StandUp: standUpClip,
-    WalkSlow: makeCycle('WalkSlow', 0.4, 0.32, 0.012, 0),
-    Walk: makeCycle('Walk', 0.58, 0.48, 0.018, 0),
-    WalkFast: makeCycle('WalkFast', 0.74, 0.65, 0.024, 0),
-    Run: makeCycle('Run', 0.92, 0.85, 0.035, -0.2),
-    Talk: makeCycle('Talk', 0.025, 0.26, 0.005, -0.45),
-    Shop: makeCycle('Shop', 0.03, 0.2, 0.005, -0.3),
-    Work: makeCycle('Work', 0.03, 0.34, 0.007, -0.55),
+    WalkSlow: makeCycle('WalkSlow', 0.36, 0.42, 0.28, -0.22, 0.01, 0),
+    Walk: makeCycle('Walk', 0.54, 0.64, 0.44, -0.32, 0.015, 0),
+    WalkFast: makeCycle('WalkFast', 0.68, 0.82, 0.58, -0.46, 0.02, 0),
+    Run: makeCycle('Run', 0.86, 1.05, 0.78, -0.88, 0.028, -0.2),
+    Talk: makeCycle('Talk', 0.02, 0.05, 0.24, -0.64, 0.005, -0.36),
+    Shop: makeCycle('Shop', 0.02, 0.05, 0.18, -0.52, 0.005, -0.28),
+    Work: makeCycle('Work', 0.02, 0.05, 0.3, -0.72, 0.006, -0.45),
   };
 }
 
@@ -574,19 +628,23 @@ export function createTrafficAndCitizenSystem(
     });
   }
 
-  // --- 3. Articulated Procedural Fallback Pooled 3D Humanoids with AnimationMixer ---
+  // --- 3. Articulated Procedural Fallback Pooled 3D Humanoids with Knee/Elbow Joints ---
   const clips = buildHumanoidAnimationClips();
-  const limbGeo = new THREE.BoxGeometry(0.055, 0.17, 0.055);
-  limbGeo.translate(0, -0.085, 0);
-  const shoeGeo = new THREE.BoxGeometry(0.06, 0.035, 0.082);
-  const torsoGeo = new THREE.BoxGeometry(0.145, 0.19, 0.088);
-  const backpackGeo = new THREE.BoxGeometry(0.105, 0.135, 0.055);
-  const headGeo = new THREE.SphereGeometry(0.055, 10, 8);
-  const hairGeo = new THREE.SphereGeometry(0.059, 10, 7, 0, Math.PI * 2, 0, Math.PI * 0.58);
-  const bunGeo = new THREE.SphereGeometry(0.028, 7, 6);
+  const limbSegGeo = new THREE.CapsuleGeometry(0.024, 0.052, 4, 8);
+  limbSegGeo.translate(0, -0.044, 0);
+  const armSegGeo = new THREE.CapsuleGeometry(0.019, 0.045, 4, 8);
+  armSegGeo.translate(0, -0.038, 0);
+  const shoeGeo = new THREE.BoxGeometry(0.056, 0.032, 0.078);
+  const torsoGeo = new THREE.CapsuleGeometry(0.068, 0.095, 5, 10);
+  const backpackGeo = new THREE.BoxGeometry(0.102, 0.13, 0.052);
+  const headGeo = new THREE.SphereGeometry(0.054, 12, 10);
+  const eyeGeo = new THREE.SphereGeometry(0.0075, 6, 5);
+  const hairGeo = new THREE.SphereGeometry(0.058, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.58);
+  const bunGeo = new THREE.SphereGeometry(0.027, 8, 6);
   const hatBrimGeo = new THREE.CylinderGeometry(0.078, 0.078, 0.012, 10);
   const hatCrownGeo = new THREE.CylinderGeometry(0.052, 0.058, 0.04, 10);
   const sharedShoeMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.75 });
+  const sharedEyeMat = new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.4 });
 
   const detailedGroup = new THREE.Group();
   scene.add(detailedGroup);
@@ -609,6 +667,7 @@ export function createTrafficAndCitizenSystem(
 
     const torsoMesh = new THREE.Mesh(torsoGeo, torsoMat);
     torsoMesh.position.y = 0.27;
+    torsoMesh.scale.set(1.05, 1.0, 0.72);
     torsoMesh.castShadow = !isSoftwareGl;
     bodyRoot.add(torsoMesh);
 
@@ -618,58 +677,83 @@ export function createTrafficAndCitizenSystem(
     bodyRoot.add(backpackMesh);
 
     const headMesh = new THREE.Mesh(headGeo, skinMat);
-    headMesh.position.y = 0.42;
+    headMesh.position.y = 0.425;
+    headMesh.scale.set(0.92, 1.06, 0.96);
     headMesh.castShadow = !isSoftwareGl;
     bodyRoot.add(headMesh);
 
+    const leftEye = new THREE.Mesh(eyeGeo, sharedEyeMat);
+    leftEye.position.set(-0.018, 0.43, 0.047);
+    const rightEye = new THREE.Mesh(eyeGeo, sharedEyeMat);
+    rightEye.position.set(0.018, 0.43, 0.047);
+    bodyRoot.add(leftEye, rightEye);
+
     const hairMesh = new THREE.Mesh(hairGeo, hairMat);
-    hairMesh.position.y = 0.425;
+    hairMesh.position.y = 0.432;
     bodyRoot.add(hairMesh);
 
     const bunMesh = new THREE.Mesh(bunGeo, hairMat);
-    bunMesh.position.set(0, 0.44, -0.05);
+    bunMesh.position.set(0, 0.445, -0.05);
     bodyRoot.add(bunMesh);
 
     const hatBrimMesh = new THREE.Mesh(hatBrimGeo, hatMat);
-    hatBrimMesh.position.set(0, 0.455, 0.01);
+    hatBrimMesh.position.set(0, 0.46, 0.01);
     bodyRoot.add(hatBrimMesh);
 
     const hatCrownMesh = new THREE.Mesh(hatCrownGeo, hatMat);
-    hatCrownMesh.position.set(0, 0.478, 0);
+    hatCrownMesh.position.set(0, 0.483, 0);
     bodyRoot.add(hatCrownMesh);
 
     const leftLegPivot = new THREE.Group();
     leftLegPivot.name = 'leftLeg';
     leftLegPivot.position.set(-0.036, 0.175, 0);
-    const leftLegMesh = new THREE.Mesh(limbGeo, pantsMat);
+    const leftLegMesh = new THREE.Mesh(limbSegGeo, pantsMat);
+    const leftShinPivot = new THREE.Group();
+    leftShinPivot.name = 'leftShin';
+    leftShinPivot.position.set(0, -0.085, 0);
+    const leftShinMesh = new THREE.Mesh(limbSegGeo, pantsMat);
     const leftShoeMesh = new THREE.Mesh(shoeGeo, sharedShoeMat);
-    leftShoeMesh.position.set(0, -0.158, 0.014);
-    leftLegPivot.add(leftLegMesh, leftShoeMesh);
+    leftShoeMesh.position.set(0, -0.075, 0.014);
+    leftShinPivot.add(leftShinMesh, leftShoeMesh);
+    leftLegPivot.add(leftLegMesh, leftShinPivot);
     bodyRoot.add(leftLegPivot);
 
     const rightLegPivot = new THREE.Group();
     rightLegPivot.name = 'rightLeg';
     rightLegPivot.position.set(0.036, 0.175, 0);
-    const rightLegMesh = new THREE.Mesh(limbGeo, pantsMat);
+    const rightLegMesh = new THREE.Mesh(limbSegGeo, pantsMat);
+    const rightShinPivot = new THREE.Group();
+    rightShinPivot.name = 'rightShin';
+    rightShinPivot.position.set(0, -0.085, 0);
+    const rightShinMesh = new THREE.Mesh(limbSegGeo, pantsMat);
     const rightShoeMesh = new THREE.Mesh(shoeGeo, sharedShoeMat);
-    rightShoeMesh.position.set(0, -0.158, 0.014);
-    rightLegPivot.add(rightLegMesh, rightShoeMesh);
+    rightShoeMesh.position.set(0, -0.075, 0.014);
+    rightShinPivot.add(rightShinMesh, rightShoeMesh);
+    rightLegPivot.add(rightLegMesh, rightShinPivot);
     bodyRoot.add(rightLegPivot);
 
     const leftArmPivot = new THREE.Group();
     leftArmPivot.name = 'leftArm';
-    leftArmPivot.position.set(-0.098, 0.35, 0);
-    const leftArmMesh = new THREE.Mesh(limbGeo, torsoMat);
-    leftArmMesh.scale.set(0.8, 0.9, 0.8);
-    leftArmPivot.add(leftArmMesh);
+    leftArmPivot.position.set(-0.094, 0.35, 0);
+    const leftArmMesh = new THREE.Mesh(armSegGeo, torsoMat);
+    const leftForeArmPivot = new THREE.Group();
+    leftForeArmPivot.name = 'leftForeArm';
+    leftForeArmPivot.position.set(0, -0.074, 0);
+    const leftForeArmMesh = new THREE.Mesh(armSegGeo, skinMat);
+    leftForeArmPivot.add(leftForeArmMesh);
+    leftArmPivot.add(leftArmMesh, leftForeArmPivot);
     bodyRoot.add(leftArmPivot);
 
     const rightArmPivot = new THREE.Group();
     rightArmPivot.name = 'rightArm';
-    rightArmPivot.position.set(0.098, 0.35, 0);
-    const rightArmMesh = new THREE.Mesh(limbGeo, torsoMat);
-    rightArmMesh.scale.set(0.8, 0.9, 0.8);
-    rightArmPivot.add(rightArmMesh);
+    rightArmPivot.position.set(0.094, 0.35, 0);
+    const rightArmMesh = new THREE.Mesh(armSegGeo, torsoMat);
+    const rightForeArmPivot = new THREE.Group();
+    rightForeArmPivot.name = 'rightForeArm';
+    rightForeArmPivot.position.set(0, -0.074, 0);
+    const rightForeArmMesh = new THREE.Mesh(armSegGeo, skinMat);
+    rightForeArmPivot.add(rightForeArmMesh);
+    rightArmPivot.add(rightArmMesh, rightForeArmPivot);
     bodyRoot.add(rightArmPivot);
 
     const mixer = new THREE.AnimationMixer(group);
@@ -691,8 +775,12 @@ export function createTrafficAndCitizenSystem(
       citizenId: '',
       leftLegPivot,
       rightLegPivot,
+      leftShinPivot,
+      rightShinPivot,
       leftArmPivot,
       rightArmPivot,
+      leftForeArmPivot,
+      rightForeArmPivot,
       headMesh,
       hairMesh,
       bunMesh,
@@ -702,8 +790,12 @@ export function createTrafficAndCitizenSystem(
       torsoMesh,
       leftLegMesh,
       rightLegMesh,
+      leftShinMesh,
+      rightShinMesh,
       leftArmMesh,
       rightArmMesh,
+      leftForeArmMesh,
+      rightForeArmMesh,
       hatMat,
       backpackMat,
     });
@@ -1046,9 +1138,10 @@ export function createTrafficAndCitizenSystem(
             const prevAction = grig.actions[grig.activeState];
             const nextAction = grig.actions[desiredAnim] ?? grig.actions.Idle;
             if (nextAction) {
-              nextAction.reset().fadeIn(0.16).play();
+              const fadeDur = desiredAnim === 'StandUp' || grig.activeState === 'StandUp' ? 0.12 : 0.22;
+              nextAction.reset().setEffectiveTimeScale(1).setEffectiveWeight(1).play();
               if (prevAction && prevAction !== nextAction) {
-                prevAction.fadeOut(0.16);
+                prevAction.crossFadeTo(nextAction, fadeDur, true);
               }
               grig.activeState = desiredAnim;
             }
@@ -1075,9 +1168,10 @@ export function createTrafficAndCitizenSystem(
             const prevAction = rig.actions[rig.activeState];
             const nextAction = rig.actions[desiredAnim];
             if (nextAction) {
-              nextAction.reset().fadeIn(0.18).play();
+              const fadeDur = desiredAnim === 'StandUp' || rig.activeState === 'StandUp' ? 0.12 : 0.22;
+              nextAction.reset().setEffectiveTimeScale(1).setEffectiveWeight(1).play();
               if (prevAction && prevAction !== nextAction) {
-                prevAction.fadeOut(0.18);
+                prevAction.crossFadeTo(nextAction, fadeDur, true);
               }
               rig.activeState = desiredAnim;
             }
@@ -1219,16 +1313,19 @@ export function createTrafficAndCitizenSystem(
       });
       unitBox.dispose();
       wheelGeo.dispose();
-      limbGeo.dispose();
+      limbSegGeo.dispose();
+      armSegGeo.dispose();
       shoeGeo.dispose();
       torsoGeo.dispose();
       backpackGeo.dispose();
       headGeo.dispose();
+      eyeGeo.dispose();
       hairGeo.dispose();
       bunGeo.dispose();
       hatBrimGeo.dispose();
       hatCrownGeo.dispose();
       sharedShoeMat.dispose();
+      sharedEyeMat.dispose();
       farLegsGeo.dispose();
       carPaintMat.dispose();
       cabinGlassMat.dispose();

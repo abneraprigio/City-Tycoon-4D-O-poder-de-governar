@@ -384,6 +384,11 @@ const _box1 = new THREE.BoxGeometry(1, 1, 1);
 const _cyl1 = new THREE.CylinderGeometry(1, 1, 1, 8);
 const _plane1 = new THREE.PlaneGeometry(1, 1);
 
+export interface RoadLampGeoms {
+  poleGeo: THREE.BufferGeometry;
+  bulbGeo: THREE.BufferGeometry;
+}
+
 /**
  * Builds connected seamless asphalt segments, curbs, sidewalks, crosswalks,
  * streetlights, traffic lights, storm drains, and avenue bus stops.
@@ -394,6 +399,7 @@ export function buildConnectedRoadNetwork(
   textures: ProceduralTextureSet,
   mats: BuildingMaterialLibrary,
   transitBudget: number,
+  lampGeoms?: RoadLampGeoms | null,
 ): RoadNetworkBuildResult {
   while (targetGroup.children.length > 0) {
     targetGroup.remove(targetGroup.children[0]);
@@ -689,40 +695,59 @@ export function buildConnectedRoadNetwork(
   addInstancedBoxes(whiteMatrices, whitePaintMat, false, false);
   addInstancedBoxes(medianMatrices, medianGrassMat, true, false);
 
-  // Instanced Streetlights (Pole + Arm + Emissive Lamp Head)
+  // Instanced Streetlights (GLB fluted gooseneck lamp when loaded, procedural fallback otherwise)
   if (lampPostCoords.length > 0) {
-    const poleInst = new THREE.InstancedMesh(_cyl1, poleMat, lampPostCoords.length);
-    const armInst = new THREE.InstancedMesh(_box1, poleMat, lampPostCoords.length);
-    const bulbInst = new THREE.InstancedMesh(_box1, mats.nightGlowMat, lampPostCoords.length);
-    poleInst.castShadow = true;
+    if (lampGeoms) {
+      const poleInst = new THREE.InstancedMesh(lampGeoms.poleGeo, poleMat, lampPostCoords.length);
+      const bulbInst = new THREE.InstancedMesh(lampGeoms.bulbGeo, mats.nightGlowMat, lampPostCoords.length);
+      poleInst.castShadow = true;
+      lampPostCoords.forEach((lp, idx) => {
+        dummy.position.set(lp.wx, lp.wy, lp.wz);
+        dummy.rotation.set(0, lp.rotY, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        poleInst.setMatrixAt(idx, dummy.matrix);
+        bulbInst.setMatrixAt(idx, dummy.matrix);
+      });
+      poleInst.instanceMatrix.needsUpdate = true;
+      bulbInst.instanceMatrix.needsUpdate = true;
+      poleInst.computeBoundingSphere();
+      bulbInst.computeBoundingSphere();
+      targetGroup.add(poleInst, bulbInst);
+    } else {
+      const poleInst = new THREE.InstancedMesh(_cyl1, poleMat, lampPostCoords.length);
+      const armInst = new THREE.InstancedMesh(_box1, poleMat, lampPostCoords.length);
+      const bulbInst = new THREE.InstancedMesh(_box1, mats.nightGlowMat, lampPostCoords.length);
+      poleInst.castShadow = true;
 
-    lampPostCoords.forEach((lp, idx) => {
-      dummy.position.set(lp.wx, lp.wy + 0.38, lp.wz);
-      dummy.rotation.set(0, lp.rotY, 0);
-      dummy.scale.set(0.028, 0.76, 0.028);
-      dummy.updateMatrix();
-      poleInst.setMatrixAt(idx, dummy.matrix);
+      lampPostCoords.forEach((lp, idx) => {
+        dummy.position.set(lp.wx, lp.wy + 0.38, lp.wz);
+        dummy.rotation.set(0, lp.rotY, 0);
+        dummy.scale.set(0.024, 0.76, 0.024);
+        dummy.updateMatrix();
+        poleInst.setMatrixAt(idx, dummy.matrix);
 
-      const armOffX = Math.cos(lp.rotY) * 0.14;
-      const armOffZ = -Math.sin(lp.rotY) * 0.14;
-      dummy.position.set(lp.wx + armOffX, lp.wy + 0.74, lp.wz + armOffZ);
-      dummy.rotation.set(0, lp.rotY, 0);
-      dummy.scale.set(0.28, 0.024, 0.024);
-      dummy.updateMatrix();
-      armInst.setMatrixAt(idx, dummy.matrix);
+        const armOffX = Math.cos(lp.rotY) * 0.09;
+        const armOffZ = -Math.sin(lp.rotY) * 0.09;
+        dummy.position.set(lp.wx + armOffX, lp.wy + 0.745, lp.wz + armOffZ);
+        dummy.rotation.set(0, lp.rotY, 0);
+        dummy.scale.set(0.22, 0.02, 0.024);
+        dummy.updateMatrix();
+        armInst.setMatrixAt(idx, dummy.matrix);
 
-      dummy.position.set(lp.wx + armOffX * 1.8, lp.wy + 0.71, lp.wz + armOffZ * 1.8);
-      dummy.scale.set(0.09, 0.03, 0.06);
-      dummy.updateMatrix();
-      bulbInst.setMatrixAt(idx, dummy.matrix);
-    });
-    poleInst.instanceMatrix.needsUpdate = true;
-    armInst.instanceMatrix.needsUpdate = true;
-    bulbInst.instanceMatrix.needsUpdate = true;
-    poleInst.computeBoundingSphere();
-    armInst.computeBoundingSphere();
-    bulbInst.computeBoundingSphere();
-    targetGroup.add(poleInst, armInst, bulbInst);
+        dummy.position.set(lp.wx + armOffX * 1.6, lp.wy + 0.735, lp.wz + armOffZ * 1.6);
+        dummy.scale.set(0.07, 0.022, 0.045);
+        dummy.updateMatrix();
+        bulbInst.setMatrixAt(idx, dummy.matrix);
+      });
+      poleInst.instanceMatrix.needsUpdate = true;
+      armInst.instanceMatrix.needsUpdate = true;
+      bulbInst.instanceMatrix.needsUpdate = true;
+      poleInst.computeBoundingSphere();
+      armInst.computeBoundingSphere();
+      bulbInst.computeBoundingSphere();
+      targetGroup.add(poleInst, armInst, bulbInst);
+    }
   }
 
   // Instanced Traffic Lights at intersections

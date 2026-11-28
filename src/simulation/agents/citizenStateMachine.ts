@@ -272,7 +272,7 @@ function stepBenchSequence(
     const dx = seat.x - c.x;
     const dz = seat.z - c.z;
     const dist = Math.hypot(dx, dz);
-    if (dist <= 0.032) {
+    if (dist <= 0.04) {
       c.x = seat.x;
       c.z = seat.z;
       c.lastValidX = seat.x;
@@ -285,26 +285,75 @@ function stepBenchSequence(
     } else if (physicalDt > 0) {
       const spd = metersToTile(0.85);
       const step = Math.min(dist, spd * physicalDt);
-      const nx = c.x + (dx / dist) * step;
-      const nz = c.z + (dz / dist) * step;
+      const dirX = dx / dist;
+      const dirZ = dz / dist;
+      const nx = c.x + dirX * step;
+      const nz = c.z + dirZ * step;
       const swept = sweepSegmentCapsule(registry, tiles, c.x, c.z, nx, nz, PEDESTRIAN_RADIUS * 0.72, {
-        allowedBenchBuildingId: seat.buildingId ?? null,
+        allowedSpotId: seat.id,
       });
       if (!swept.hit) {
         c.x = nx;
         c.z = nz;
         c.lastValidX = nx;
         c.lastValidZ = nz;
+        c.yaw = lerpAngle(c.yaw ?? seat.yaw, Math.atan2(dx, dz), physicalDt * 9);
+        c.currentSpeed = spd;
+        c.movementState = 'walking';
+        c.animState = 'WalkSlow';
       } else {
-        c.x = swept.safeX;
-        c.z = swept.safeZ;
-        c.benchPhase = 'turning';
-        c.benchTimer = 0.28;
+        // Never snap to 'turning'/'sitting' after collision! Try lateral slide toward clear side first.
+        const baseAngle = Math.atan2(dirZ, dirX);
+        let slid = false;
+        for (const aOff of [0.55, -0.55, 1.05, -1.05]) {
+          const sx = Math.cos(baseAngle + aOff);
+          const sz = Math.sin(baseAngle + aOff);
+          const ax = c.x + sx * step * 0.75;
+          const az = c.z + sz * step * 0.75;
+          const altSwept = sweepSegmentCapsule(
+            registry,
+            tiles,
+            c.x,
+            c.z,
+            ax,
+            az,
+            PEDESTRIAN_RADIUS * 0.72,
+            { allowedSpotId: seat.id },
+          );
+          if (!altSwept.hit) {
+            c.x = ax;
+            c.z = az;
+            c.lastValidX = ax;
+            c.lastValidZ = az;
+            c.yaw = lerpAngle(c.yaw ?? seat.yaw, Math.atan2(sx, sz), physicalDt * 8);
+            c.currentSpeed = spd * 0.75;
+            c.movementState = 'walking';
+            c.animState = 'WalkSlow';
+            slid = true;
+            break;
+          }
+        }
+        if (!slid) {
+          c.x = swept.safeX;
+          c.z = swept.safeZ;
+          c.currentSpeed = 0;
+          c.movementState = 'waiting';
+          c.animState = 'Wait';
+          c.benchTimer = Math.max(0, (c.benchTimer ?? 0.9) - physicalDt);
+          if (c.benchTimer <= 0) {
+            // Abort seat cleanly without premature sitting animation
+            releaseCitizenSpots(registry, c.id);
+            c.occupiedSpotId = null;
+            c.sittingYaw = undefined;
+            c.benchPhase = null;
+            c.benchTimer = 0;
+            c.animState = 'Idle';
+            c.movementState = 'stopped';
+            c.decisionCooldown = 0.25;
+            return false;
+          }
+        }
       }
-      c.yaw = lerpAngle(c.yaw ?? seat.yaw, Math.atan2(dx, dz), physicalDt * 9);
-      c.currentSpeed = spd;
-      c.movementState = 'walking';
-      c.animState = 'WalkSlow';
     }
     return true;
   }
@@ -333,7 +382,7 @@ function stepBenchSequence(
     }
     if ((c.activityUntilHour ?? 0) <= 0.02) {
       c.benchPhase = 'standing_up';
-      c.benchTimer = 0.52;
+      c.benchTimer = 1.85;
       c.animState = 'StandUp';
     }
     return true;
@@ -341,18 +390,18 @@ function stepBenchSequence(
 
   if (c.benchPhase === 'standing_up') {
     c.animState = 'StandUp';
-    c.benchTimer = Math.max(0, (c.benchTimer ?? 0.5) - physicalDt);
-    // Smoothly step forward off bench planks back onto approach point
+    c.benchTimer = Math.max(0, (c.benchTimer ?? 1.85) - physicalDt);
+    // Smoothly step forward off bench planks onto approach point before releasing reservation
     const dx = seat.approachX - c.x;
     const dz = seat.approachZ - c.z;
     const dist = Math.hypot(dx, dz);
-    if (dist > 0.015 && physicalDt > 0 && c.benchTimer < 0.35) {
-      const spd = metersToTile(0.75);
+    if (dist > 0.02 && physicalDt > 0 && c.benchTimer < 1.58) {
+      const spd = metersToTile(1.05);
       const step = Math.min(dist, spd * physicalDt);
       const nx = c.x + (dx / dist) * step;
       const nz = c.z + (dz / dist) * step;
       const swept = sweepSegmentCapsule(registry, tiles, c.x, c.z, nx, nz, PEDESTRIAN_RADIUS * 0.72, {
-        allowedBenchBuildingId: seat.buildingId ?? null,
+        allowedSpotId: seat.id,
       });
       if (!swept.hit) {
         c.x = nx;
@@ -367,7 +416,30 @@ function stepBenchSequence(
       c.currentSpeed = 0;
     }
 
-    if ((c.benchTimer ?? 0) <= 0) {
+    const clearOfBench = !isCircleBlocked(registry, tiles, c.x, c.z, PEDESTRIAN_RADIUS * 0.72).blocked;
+    const reachedApproach = Math.hypot(seat.approachX - c.x, seat.approachZ - c.z) <= 0.045;
+
+    if ((reachedApproach && clearOfBench) || (c.benchTimer <= 0 && clearOfBench)) {
+      c.benchPhase = null;
+      c.benchTimer = 0;
+      releaseCitizenSpots(registry, c.id);
+      c.occupiedSpotId = null;
+      c.sittingYaw = undefined;
+      c.animState = 'Idle';
+      c.movementState = 'stopped';
+      c.currentSpeed = 0;
+      c.decisionCooldown = 0;
+      return false;
+    }
+
+    if (c.benchTimer <= 0) {
+      // If timer elapsed while still overlapping bench collider, step onto clear approach point first
+      if (!isCircleBlocked(registry, tiles, seat.approachX, seat.approachZ, PEDESTRIAN_RADIUS * 0.72).blocked) {
+        c.x = seat.approachX;
+        c.z = seat.approachZ;
+        c.lastValidX = seat.approachX;
+        c.lastValidZ = seat.approachZ;
+      }
       c.benchPhase = null;
       c.benchTimer = 0;
       releaseCitizenSpots(registry, c.id);
@@ -416,7 +488,7 @@ export function stepCitizenBehaviorAndMotion(
       !c.insideBuildingId &&
       isCircleBlocked(registry, tiles, c.x, c.z, PEDESTRIAN_RADIUS * 0.85, {
         allowedBuildingId: c.targetBuildingId,
-        allowedBenchBuildingId: c.benchPhase ? c.targetBuildingId : null,
+        allowedSpotId: c.benchPhase ? c.occupiedSpotId : null,
       }).blocked
     ) {
       const safeNode = findNearestPedestrianNode(navCache.pedestrianGraph, c.x, c.z, 3, tiles, registry);
@@ -590,13 +662,27 @@ export function stepCitizenBehaviorAndMotion(
         return;
       }
 
-      // Exit current building onto its clear front entrance before routing
+      // Exit current building onto its clear front entrance (validated against world colliders) before routing
       if (c.insideBuildingId && currentBuilding) {
         const curAccess = computeBuildingAccess(tiles, currentBuilding);
-        c.x = curAccess.entrancePoint.x;
-        c.z = curAccess.entrancePoint.z;
-        c.lastValidX = c.x;
-        c.lastValidZ = c.z;
+        const exitCandidates = [curAccess.entrancePoint, curAccess.sidewalkPoint];
+        let exitPt = exitCandidates.find(
+          (pt) =>
+            !isCircleBlocked(registry, tiles, pt.x, pt.z, PEDESTRIAN_RADIUS * 0.8, {
+              allowedBuildingId: currentBuilding.building?.id,
+              vehicles,
+            }).blocked,
+        );
+        if (!exitPt) {
+          const safeNode = findNearestPedestrianNode(navCache.pedestrianGraph, c.x, c.z, 3, tiles, registry);
+          if (safeNode) exitPt = { x: safeNode.x, z: safeNode.z };
+        }
+        if (exitPt) {
+          c.x = exitPt.x;
+          c.z = exitPt.z;
+          c.lastValidX = c.x;
+          c.lastValidZ = c.z;
+        }
         c.insideBuildingId = null;
       }
 
@@ -763,10 +849,11 @@ export function stepCitizenBehaviorAndMotion(
         }
       }
 
-      // Strict collision options: front door corridor ONLY when on final waypoint toward target building
+      // Strict collision options: front door corridor ONLY when on final waypoint toward target building + dynamic vehicles
       const isFinalWaypoint = c.pathIndex === c.path.length - 1;
       const collisionOpts = {
         allowedBuildingId: isFinalWaypoint ? c.targetBuildingId : null,
+        vehicles,
       };
       const lookX = c.x + dirX * 0.2;
       const lookZ = c.z + dirZ * 0.2;

@@ -28,6 +28,8 @@ export const BottomTicker: React.FC = () => {
 
   const sendCameraCommand = useGameStore((s) => s.sendCameraCommand);
   const setShowNewspaperModal = useGameStore((s) => s.setShowNewspaperModal);
+  const setActiveLeftTab = useGameStore((s) => s.setActiveLeftTab);
+  const markTutorialStep = useGameStore((s) => s.markTutorialStep);
   const rotateBuildPreview = useGameStore((s) => s.rotateBuildPreview);
   const setActiveTool = useGameStore((s) => s.setActiveTool);
   const clearToast = useGameStore((s) => s.clearToast);
@@ -134,7 +136,17 @@ export const BottomTicker: React.FC = () => {
           </span>
         </button>
 
-        <div className="hidden xl:flex items-center gap-2 shrink-0">
+        <button
+          type="button"
+          onClick={() => {
+            if (useGameStore.getState().activeLeftTab !== 'indicators') {
+              setActiveLeftTab('indicators');
+            }
+            markTutorialStep('demandChecked');
+          }}
+          title="Abrir Indicadores & Demandas da População"
+          className="hidden xl:flex items-center gap-2 shrink-0 px-2 py-0.5 rounded hover:bg-[#E6E2D6] transition-colors text-left"
+        >
           {demands.length > 0 ? (
             <>
               <AlertTriangle className="w-3.5 h-3.5 text-[#A77642]" />
@@ -143,7 +155,7 @@ export const BottomTicker: React.FC = () => {
           ) : (
             <span className="text-[#496B57] font-medium">Serviços urbanos em equilíbrio</span>
           )}
-        </div>
+        </button>
 
         <div className="flex items-center gap-1 shrink-0">
           <button

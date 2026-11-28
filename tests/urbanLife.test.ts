@@ -18,6 +18,7 @@ import {
 } from '../src/simulation/navigation/obstacleSystem';
 import {
   findAvailableInteractionSpot,
+  isCircleBlocked,
   reserveInteractionSpot,
   sweepSegmentCapsule,
 } from '../src/simulation/navigation/worldRegistry';
@@ -973,5 +974,189 @@ test('20. Bairro Piloto inicial possui diversidade residencial, serviços, lazer
   assert.equal(fresh.indicators.population, 150, 'População estatística separada de NPCs visíveis (150)');
   assert.equal(fresh.indicators.housingCapacity, 400);
 });
+
+test('21. GLBs humanizados possuem 14 articulações (cotovelos e joelhos) e materiais segmentados', () => {
+  const requiredJoints = [
+    'Root', 'Hips', 'Spine', 'Chest', 'Neck', 'Head',
+    'UpperArmL', 'ForeArmL', 'UpperArmR', 'ForeArmR',
+    'ThighL', 'ShinL', 'ThighR', 'ShinR',
+  ];
+  const requiredMats = ['mat_shirt', 'mat_pants', 'mat_skin', 'mat_hair', 'mat_shoes'];
+
+  for (const [variant, webPath] of Object.entries(LOCAL_ASSET_MANIFEST.characters)) {
+    const absPath = path.resolve(process.cwd(), 'public', webPath.replace(/^\/+/, ''));
+    const buf = fs.readFileSync(absPath);
+    const jsonChunkLen = buf.readUInt32LE(12);
+    const gltf = JSON.parse(buf.subarray(20, 20 + jsonChunkLen).toString('utf8'));
+    const nodeNames = (gltf.nodes || []).map((n: { name?: string }) => n.name);
+    for (const j of requiredJoints) {
+      assert.ok(nodeNames.includes(j), `Personagem ${variant} deve conter articulação ${j}`);
+    }
+    const matNames = (gltf.materials || []).map((m: { name?: string }) => m.name);
+    for (const m of requiredMats) {
+      assert.ok(matNames.includes(m), `Personagem ${variant} deve conter material ${m}`);
+    }
+  }
+});
+
+test('22. Banco: allowedSpotId isenta apenas o banco reservado e approaching/standing_up validam colisões', () => {
+  const fresh = buildFreshCityState('Teste Banco Seguro', 'Prefeito');
+  const cache = new UrbanNavigationCache();
+  cache.ensureFresh(fresh.tiles, 1);
+  const cfg = createDefaultTimeConfig();
+
+  const pracaTile = fresh.tiles.find((t) => t.building?.type === 'praca')!;
+  assert.ok(pracaTile && pracaTile.building);
+  const bId = pracaTile.building.id;
+  const reg = cache.worldRegistry;
+
+  const spot0 = reg.spotById.get(`spot_seat_${bId}_0`)!;
+  const spot1 = reg.spotById.get(`spot_seat_${bId}_1`)!;
+  assert.ok(spot0 && spot1);
+
+  // With allowedSpotId = spot_seat_..._0, spot 0 center is exempt, while bench 1 remains solid!
+  assert.equal(
+    isCircleBlocked(reg, fresh.tiles, spot0.x, spot0.z, 0.04, { allowedSpotId: spot0.id }).blocked,
+    false,
+  );
+  assert.equal(
+    isCircleBlocked(reg, fresh.tiles, spot1.x, spot1.z, 0.04, { allowedSpotId: spot0.id }).blocked,
+    true,
+  );
+
+  // If citizen collides while approaching a bench (e.g. obstacle on path), NEVER snap to 'turning' or 'sitting'
+  const c = { ...fresh.citizens[0] };
+  assert.equal(reserveInteractionSpot(reg, spot0.id, c.id), true);
+  c.occupiedSpotId = spot0.id;
+  c.sittingYaw = spot0.yaw;
+  c.benchPhase = 'approaching';
+  c.benchTimer = 0.05;
+  c.insideBuildingId = null;
+  c.targetBuildingId = bId;
+  // Place a solid wide barrier directly in front of c so straight step AND lateral slides are blocked
+  reg.objects.push({
+    id: 'test_wide_wall',
+    kind: 'perimeter_wall',
+    category: 'fence',
+    tileX: pracaTile.x,
+    tileZ: pracaTile.z,
+    x: spot0.x,
+    z: spot0.z - 0.1,
+    rotationRad: 0,
+    shape: 'box',
+    halfW: 0.4,
+    halfD: 0.02,
+    radius: 0.4,
+    walkable: false,
+    label: 'Muro Teste',
+  });
+  const bucketKey = tileKey(pracaTile.x, pracaTile.z);
+  const bucket = reg.spatialBuckets.get(bucketKey) ?? [];
+  bucket.push(reg.objects[reg.objects.length - 1]);
+  reg.spatialBuckets.set(bucketKey, bucket);
+
+  c.x = spot0.x;
+  c.z = spot0.z - 0.165;
+  c.lastValidX = c.x;
+  c.lastValidZ = c.z;
+
+  stepCitizenBehaviorAndMotion(
+    c, [c], fresh.tiles, cache, 12, 2, 0.1, 0.005, cfg, fresh.indicators, fresh.economy, false, false, [],
+  );
+  assert.notEqual(c.benchPhase, 'turning');
+  assert.notEqual(c.benchPhase, 'sitting');
+  assert.notEqual(c.animState, 'Sit');
+  assert.equal(c.occupiedSpotId, null, 'Reserva deve ser liberada com segurança ao abortar aproximação bloqueada');
+
+  // Standing up must clear the bench collider before releasing spot reservation
+  const cStand = { ...fresh.citizens[1] };
+  assert.equal(reserveInteractionSpot(reg, spot0.id, cStand.id), true);
+  cStand.occupiedSpotId = spot0.id;
+  cStand.sittingYaw = spot0.yaw;
+  cStand.benchPhase = 'standing_up';
+  cStand.benchTimer = 1.65;
+  cStand.insideBuildingId = null;
+  cStand.targetBuildingId = bId;
+  cStand.x = spot0.x;
+  cStand.z = spot0.z;
+  cStand.lastValidX = spot0.x;
+  cStand.lastValidZ = spot0.z;
+
+  stepCitizenBehaviorAndMotion(
+    cStand, [cStand], fresh.tiles, cache, 12, 2, 0.1, 0.005, cfg, fresh.indicators, fresh.economy, false, false, [],
+  );
+  assert.equal(cStand.benchPhase, 'standing_up');
+  assert.equal(cStand.occupiedSpotId, spot0.id, 'Não deve liberar reserva antes de sair do colisor do banco');
+});
+
+test('23. Colisão dinâmica entre pedestre e veículo em circulação bloqueia entrada no volume do veículo', () => {
+  const fresh = buildFreshCityState('Teste Colisão Veículo', 'Prefeito');
+  const cache = new UrbanNavigationCache();
+  cache.ensureFresh(fresh.tiles, 1);
+
+  const roadTile = fresh.tiles.find((t) => t.road !== 'none')!;
+  const veh = {
+    id: 'veh_test_col',
+    role: 'bus' as const,
+    x: roadTile.x,
+    z: roadTile.z,
+    yaw: 0,
+    speed: 0,
+    maxSpeed: 0.56,
+    color: 0x3b82f6,
+    originTileKey: tileKey(roadTile.x, roadTile.z),
+    destTileKey: tileKey(roadTile.x, roadTile.z),
+    path: [],
+    pathIndex: 0,
+    waitingAtSignal: false,
+    waitingForCrosswalk: false,
+    braking: false,
+    stoppedTime: 0,
+  };
+  const hit = isCircleBlocked(cache.worldRegistry, fresh.tiles, roadTile.x - 0.135, roadTile.z, 0.06, {
+    vehicles: [veh],
+  });
+  assert.equal(hit.blocked, true);
+  assert.equal(hit.kind, 'vehicle');
+});
+
+test('24. stepCitizenEcosystem utiliza needsCalendarHoursDelta exato sem multiplicador artificial', () => {
+  const fresh = buildFreshCityState('Teste Fome Exata', 'Prefeito');
+  const cache = new UrbanNavigationCache();
+  cache.ensureFresh(fresh.tiles, 1);
+  const cfg = createDefaultTimeConfig();
+
+  const c = { ...fresh.citizens[0] };
+  c.insideBuildingId = 'b_fake';
+  c.behaviorState = 'Working';
+  c.needs = { ...(c.needs ?? { hunger: 80, energy: 80, hygiene: 80, social: 80, fun: 80, comfort: 80, health: 90 }), hunger: 80 };
+
+  stepCitizenEcosystem({
+    tiles: fresh.tiles,
+    citizens: [c],
+    households: [],
+    workplaces: [],
+    navCache: cache,
+    hourOfDay: 14,
+    day: 2,
+    year: 1,
+    physicalDt: 0,
+    calendarHoursDelta: 0.05,
+    needsCalendarHoursDelta: 1.0,
+    timeConfig: cfg,
+    indicators: fresh.indicators,
+    economy: fresh.economy,
+    batchCursor: 0,
+    runNeedsAndStructure: true,
+    vehicles: [],
+  });
+
+  // Working hunger decays at -4.6 / hour => 80 - 4.6 = 75.4 (not distorted by 4 * 0.05 = 0.2)
+  assert.ok(
+    Math.abs((c.needs?.hunger ?? 80) - 75.4) < 0.05,
+    `Fome esperada ~75.4 após 1.0h exata, obteve ${c.needs?.hunger}`,
+  );
+});
+
 
 

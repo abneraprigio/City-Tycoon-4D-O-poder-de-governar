@@ -1286,3 +1286,14 @@ export interface CitySaveDocument {
   developmentLevel: number;
   stateSnapshot: Record<string, unknown>;
 }
+
+export type TutorialStepId =
+  | 'cameraMoved'
+  | 'citizenInspected'
+  | 'roadBuilt'
+  | 'residenceBuilt'
+  | 'demandChecked'
+  | 'adminDecisionMade';
+
+export type TutorialProgress = Record<TutorialStepId, boolean>;
+

@@ -19,6 +19,7 @@ import {
   CityAssetManager,
   LOCAL_ASSET_MANIFEST,
   detectGraphicsCapabilities,
+  disposeObject3D,
   getQualityProfile,
   normalizeLoadedAsset,
 } from './assetLoader';
@@ -29,6 +30,7 @@ import {
   createBuildingMaterialLibrary,
 } from './buildingModels';
 import {
+  RoadLampGeoms,
   buildConnectedRoadNetwork,
   createContinuousTerrain,
   getTilePadElevation,
@@ -300,18 +302,74 @@ export const CityViewport: React.FC = () => {
 
     const initialState = useGameStore.getState();
     const terrainRig = createContinuousTerrain(scene, textures, initialState.tiles);
-    const envRig = createNaturalEnvironment(scene, textures, profile, isSoftwareGl, initialState.tiles);
+    const envRig = createNaturalEnvironment(
+      scene,
+      textures,
+      profile,
+      isSoftwareGl,
+      initialState.tiles,
+      assetManager,
+    );
     const trafficAndCitizens = createTrafficAndCitizenSystem(scene, isSoftwareGl, assetManager);
 
     const roadGroup = new THREE.Group();
     scene.add(roadGroup);
+    let roadLampGeoms: RoadLampGeoms | null = null;
     let roadBuildResult = buildConnectedRoadNetwork(
       roadGroup,
       initialState.tiles,
       textures,
       mats,
       initialState.economy.budgetTransit,
+      roadLampGeoms,
     );
+
+    if (assetManager.hasRegisteredAsset(LOCAL_ASSET_MANIFEST.urban.lamp)) {
+      void assetManager.loadGltf('urban_lamp', LOCAL_ASSET_MANIFEST.urban.lamp).then((loaded) => {
+        if (!loaded || disposed) return;
+        loaded.scene.updateMatrixWorld(true);
+        let poleGeo: THREE.BufferGeometry | null = null;
+        let bulbGeo: THREE.BufferGeometry | null = null;
+        loaded.scene.traverse((child) => {
+          if ((child as THREE.Mesh).isMesh) {
+            const m = child as THREE.Mesh;
+            const matName = Array.isArray(m.material)
+              ? (m.material[0]?.name ?? '')
+              : ((m.material as THREE.Material | undefined)?.name ?? '');
+            const baked = m.geometry.clone();
+            baked.applyMatrix4(m.matrixWorld);
+            if (matName.includes('bulb') || m.name.toLowerCase().includes('bulb')) {
+              if (!bulbGeo) {
+                bulbGeo = baked;
+              } else {
+                baked.dispose();
+              }
+            } else if (!poleGeo) {
+              poleGeo = baked;
+            } else {
+              baked.dispose();
+            }
+          }
+        });
+        disposeObject3D(loaded.scene, true);
+        if (poleGeo && bulbGeo) {
+          roadLampGeoms = { poleGeo, bulbGeo };
+          const latest = useGameStore.getState();
+          roadBuildResult.dispose();
+          roadBuildResult = buildConnectedRoadNetwork(
+            roadGroup,
+            latest.tiles,
+            textures,
+            mats,
+            latest.economy.budgetTransit,
+            roadLampGeoms,
+          );
+        } else {
+          (poleGeo as THREE.BufferGeometry | null)?.dispose();
+          (bulbGeo as THREE.BufferGeometry | null)?.dispose();
+        }
+      });
+    }
 
     const buildingsGroup = new THREE.Group();
     scene.add(buildingsGroup);
@@ -603,32 +661,80 @@ export const CityViewport: React.FC = () => {
     let lastThematicMode: ThematicMapMode = initialState.thematicMode;
     let lastShowGridLines = false;
     let lastCameraMode: CameraMode = initialState.cameraMode;
-    let gridSyncSerial = 0;
+    let lastInfraTopoSignature = '';
+    let tileSyncCounter = 0;
+    const tileVisualCache = new Map<
+      number,
+      { signature: string; group: THREE.Object3D; serial: number }
+    >();
+
+    const computeInfraTopoSignature = (tiles: TileData[], transitBudget: number): string => {
+      const parts: string[] = [transitBudget < 0.75 ? '0' : '1'];
+      for (let i = 0; i < tiles.length; i++) {
+        const t = tiles[i];
+        parts.push(
+          `${t.road === 'avenida' ? 'A' : t.road === 'rua' ? 'R' : 'N'}${t.busStop ? 'B' : ''}${t.terrain[0]}${t.building ? '1' : '0'}${t.conflict ? 'C' : ''}`,
+        );
+      }
+      return parts.join('|');
+    };
+
+    const computeTileVisualSignature = (tile: TileData): string => {
+      if (tile.building) {
+        const b = tile.building;
+        const stage = b.constructionStage ?? 'operational';
+        const progressBucket =
+          stage === 'operational' ? 10 : Math.round((b.constructionProgress ?? 100) / 10);
+        const poor = b.condition < 48 || tile.pollution > 36 ? '1' : '0';
+        return `B:${b.id}:${b.type}:${b.level}:${b.rotation}:${stage}:${progressBucket}:${b.powered ? 1 : 0}:${b.watered ? 1 : 0}:${poor}:${tile.plannedDistrict ? 1 : 0}`;
+      }
+      if (tile.conflict) {
+        return `C:${tile.conflict.id}`;
+      }
+      return '';
+    };
 
     const syncGridVisuals = (tiles: TileData[], thematicMode: ThematicMapMode, showGridLines: boolean) => {
-      const currentSerial = ++gridSyncSerial;
       const latestEconomy = useGameStore.getState().economy;
+      const infraSig = computeInfraTopoSignature(tiles, latestEconomy.budgetTransit);
 
-      terrainRig.updateTerrainForTiles(tiles);
-      terrainRig.updateGridOverlay(tiles, thematicMode, showGridLines);
-
-      roadBuildResult.dispose();
-      roadBuildResult = buildConnectedRoadNetwork(
-        roadGroup,
-        tiles,
-        textures,
-        mats,
-        latestEconomy.budgetTransit,
-      );
-
-      envRig.syncVegetationForTiles(tiles);
-      trafficAndCitizens.syncRoads(tiles);
-
-      while (buildingsGroup.children.length > 0) {
-        buildingsGroup.remove(buildingsGroup.children[0]);
+      if (infraSig !== lastInfraTopoSignature) {
+        lastInfraTopoSignature = infraSig;
+        terrainRig.updateTerrainForTiles(tiles);
+        roadBuildResult.dispose();
+        roadBuildResult = buildConnectedRoadNetwork(
+          roadGroup,
+          tiles,
+          textures,
+          mats,
+          latestEconomy.budgetTransit,
+          roadLampGeoms,
+        );
+        envRig.syncVegetationForTiles(tiles);
+        trafficAndCitizens.syncRoads(tiles);
       }
 
-      for (const tile of tiles) {
+      terrainRig.updateGridOverlay(tiles, thematicMode, showGridLines);
+
+      for (let idx = 0; idx < tiles.length; idx++) {
+        const tile = tiles[idx];
+        const nextSig = computeTileVisualSignature(tile);
+        const cached = tileVisualCache.get(idx);
+
+        if (cached && cached.signature === nextSig) {
+          continue;
+        }
+
+        if (cached) {
+          buildingsGroup.remove(cached.group);
+          if (cached.group.userData?.isClonedGltf) {
+            disposeObject3D(cached.group, false);
+          }
+          tileVisualCache.delete(idx);
+        }
+
+        if (!nextSig) continue;
+
         const [wx, wz] = tileToWorld(tile.x, tile.z);
         const padY = getTilePadElevation(tile);
 
@@ -658,13 +764,28 @@ export const CityViewport: React.FC = () => {
           });
           buildingsGroup.add(bGroup);
 
-          // Optional registered local GLTF override for operational buildings (construction uses procedural scaffolding)
+          const tileSerial = ++tileSyncCounter;
+          tileVisualCache.set(idx, {
+            signature: nextSig,
+            group: bGroup,
+            serial: tileSerial,
+          });
+
+          // Registered local GLTF override for operational buildings (construction uses procedural scaffolding)
           const gltfUrl = LOCAL_ASSET_MANIFEST.buildings[b.type];
           const isOperational = !b.constructionStage || b.constructionStage === 'operational';
           if (isOperational && assetManager.hasRegisteredAsset(gltfUrl)) {
             void assetManager.loadGltf(`bldg_${b.type}`, gltfUrl).then((loaded) => {
-              if (!loaded || disposed || currentSerial !== gridSyncSerial) return;
-              buildingsGroup.remove(bGroup);
+              if (!loaded || disposed) {
+                if (loaded) disposeObject3D(loaded.scene, false);
+                return;
+              }
+              const latestEntry = tileVisualCache.get(idx);
+              if (!latestEntry || latestEntry.serial !== tileSerial) {
+                disposeObject3D(loaded.scene, false);
+                return;
+              }
+              buildingsGroup.remove(latestEntry.group);
               normalizeLoadedAsset(loaded.scene, {
                 maxWidth: 1.88,
                 maxDepth: 1.88,
@@ -682,13 +803,20 @@ export const CityViewport: React.FC = () => {
               });
               loaded.scene.position.set(wx, padY, wz);
               loaded.scene.rotation.y = b.rotation * (Math.PI / 2);
+              loaded.scene.userData.isClonedGltf = true;
               buildingsGroup.add(loaded.scene);
+              latestEntry.group = loaded.scene;
             });
           }
         } else if (tile.conflict) {
           const cGroup = buildConflictMarkerMesh(mats);
           cGroup.position.set(wx, padY, wz);
           buildingsGroup.add(cGroup);
+          tileVisualCache.set(idx, {
+            signature: nextSig,
+            group: cGroup,
+            serial: ++tileSyncCounter,
+          });
         }
       }
     };
@@ -853,9 +981,14 @@ export const CityViewport: React.FC = () => {
     let activeCamGoal: { target: THREE.Vector3; pos?: THREE.Vector3 } | null = null;
     let lastCamNonce = 0;
     let lastMinimapSyncTime = 0;
+    const initialCamPos = camera.position.clone();
+    const initialCamTarget = controls.target.clone();
+    let userMovedCamera = false;
+    let cameraTutorialDone = initialState.tutorialProgress.cameraMoved;
 
     controls.addEventListener('start', () => {
       activeCamGoal = null;
+      userMovedCamera = true;
     });
 
     const onResize = () => {
@@ -1205,6 +1338,7 @@ export const CityViewport: React.FC = () => {
         keys['ArrowRight']
       ) {
         activeCamGoal = null;
+        userMovedCamera = true;
         camera.getWorldDirection(_vec3);
         _vec3.y = 0;
         if (_vec3.lengthSq() > 0.0001) _vec3.normalize();
@@ -1241,6 +1375,9 @@ export const CityViewport: React.FC = () => {
       if (updated.cameraCommand && updated.cameraCommand.nonce !== lastCamNonce) {
         lastCamNonce = updated.cameraCommand.nonce;
         const cmd = updated.cameraCommand;
+        if (cmd.type !== 'reset') {
+          userMovedCamera = true;
+        }
         if (cmd.type === 'reset') {
           activeCamGoal = {
             target: new THREE.Vector3(0, 0.1, 0),
@@ -1363,6 +1500,16 @@ export const CityViewport: React.FC = () => {
         camera.position.y = minCamY;
       }
 
+      if (!cameraTutorialDone && userMovedCamera) {
+        if (
+          camera.position.distanceTo(initialCamPos) > 0.35 ||
+          controls.target.distanceTo(initialCamTarget) > 0.35
+        ) {
+          cameraTutorialDone = true;
+          updated.markTutorialStep('cameraMoved');
+        }
+      }
+
       // Throttled camera tile sync for the 2D tactical minimap
       const nowMs = performance.now();
       if (nowMs - lastMinimapSyncTime > 220) {
@@ -1410,7 +1557,19 @@ export const CityViewport: React.FC = () => {
       canvas.removeEventListener('webglcontextrestored', onContextRestored);
 
       while (roadGroup.children.length > 0) roadGroup.remove(roadGroup.children[0]);
+      for (const entry of tileVisualCache.values()) {
+        buildingsGroup.remove(entry.group);
+        if (entry.group.userData?.isClonedGltf) {
+          disposeObject3D(entry.group, false);
+        }
+      }
+      tileVisualCache.clear();
       while (buildingsGroup.children.length > 0) buildingsGroup.remove(buildingsGroup.children[0]);
+      if (roadLampGeoms) {
+        roadLampGeoms.poleGeo.dispose();
+        roadLampGeoms.bulbGeo.dispose();
+        roadLampGeoms = null;
+      }
       while (ghostBuildingGroup.children.length > 0) {
         ghostBuildingGroup.remove(ghostBuildingGroup.children[0]);
       }

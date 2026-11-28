@@ -2,6 +2,7 @@ import {
   BUILDING_CATALOG,
   BuildingTypeId,
   GRID_SIZE,
+  RoadVehicleSim,
   TILE_WORLD_SIZE,
   TileData,
 } from '../../types/game';
@@ -25,7 +26,8 @@ export type WorldObjectKind =
   | 'street_lamp'
   | 'traffic_signal'
   | 'bus_shelter'
-  | 'water_shore';
+  | 'water_shore'
+  | 'vehicle';
 
 export type WorldObjectCategory =
   | 'architecture'
@@ -106,7 +108,8 @@ export interface UrbanWorldRegistry {
 
 export interface CollisionQueryOptions {
   allowedBuildingId?: string | null;
-  allowedBenchBuildingId?: string | null;
+  allowedSpotId?: string | null;
+  vehicles?: RoadVehicleSim[];
   ignoreWalkable?: boolean;
 }
 
@@ -1004,7 +1007,12 @@ export function isCircleBlocked(
         checked.add(obj.id);
         if (obj.walkable) continue;
 
-        if (opts?.allowedBenchBuildingId && obj.kind === 'bench' && obj.buildingId === opts.allowedBenchBuildingId) {
+        if (
+          opts?.allowedSpotId &&
+          obj.kind === 'bench' &&
+          opts.allowedSpotId.startsWith('spot_seat_') &&
+          obj.id === opts.allowedSpotId.replace(/^spot_seat_/, 'bench_')
+        ) {
           continue;
         }
 
@@ -1038,6 +1046,59 @@ export function isCircleBlocked(
             normalZ: res.normalZ,
           };
         }
+      }
+    }
+  }
+
+  // Test active road vehicles (oriented OBB matching rendered lane offset and vehicle dimensions)
+  if (opts?.vehicles && opts.vehicles.length > 0) {
+    for (let vi = 0; vi < opts.vehicles.length; vi++) {
+      const v = opts.vehicles[vi];
+      if (!Number.isFinite(v.x) || !Number.isFinite(v.z)) continue;
+      if (Math.hypot(x - v.x, z - v.z) > 0.75) continue;
+      const dirX = Math.sin(v.yaw);
+      const dirZ = Math.cos(v.yaw);
+      const laneOff = v.role === 'bus' || v.role === 'cargo' || v.role === 'fire' ? 0.27 : 0.24;
+      const vx = v.x - dirZ * worldToTileOffset(laneOff);
+      const vz = v.z + dirX * worldToTileOffset(laneOff);
+      const spec =
+        v.role === 'bus'
+          ? WORLD_SCALE.vehicleSpecs.bus
+          : v.role === 'cargo'
+            ? WORLD_SCALE.vehicleSpecs.truck
+            : v.role === 'fire'
+              ? WORLD_SCALE.vehicleSpecs.fire
+              : v.role === 'ambulance'
+                ? WORLD_SCALE.vehicleSpecs.ambulance
+                : v.role === 'police'
+                  ? WORLD_SCALE.vehicleSpecs.police
+                  : WORLD_SCALE.vehicleSpecs.sedan;
+      const vehObj: UrbanWorldObject = {
+        id: `veh_${v.id}`,
+        kind: 'vehicle',
+        category: 'infrastructure',
+        tileX: Math.round(vx),
+        tileZ: Math.round(vz),
+        x: vx,
+        z: vz,
+        rotationRad: v.yaw,
+        shape: 'box',
+        halfW: worldToTileOffset(spec.width) * 0.5,
+        halfD: worldToTileOffset(spec.length) * 0.5,
+        radius: worldToTileOffset(spec.length) * 0.5,
+        walkable: false,
+        label: 'Veículo em circulação',
+      };
+      const res = testCircleVsObject(x, z, radius, vehObj);
+      if (res.hit) {
+        return {
+          blocked: true,
+          objectId: vehObj.id,
+          kind: vehObj.kind,
+          reason: vehObj.label,
+          normalX: res.normalX,
+          normalZ: res.normalZ,
+        };
       }
     }
   }

@@ -196,15 +196,17 @@ export function stepTrafficEngine(
       }
     }
 
-    // 2. Yield for pedestrians crossing street ahead
+    // 2. Yield for pedestrians in or entering the forward street corridor ahead
     let mustYieldPed = false;
     for (let i = 0; i < citizens.length; i++) {
       const ped = citizens[i];
-      if (ped.insideBuildingId || ped.behaviorState !== 'CrossingStreet') continue;
+      if (ped.insideBuildingId) continue;
       const px = ped.x - v.x;
       const pz = ped.z - v.z;
       const pDist = Math.hypot(px, pz);
-      if (pDist < 0.85 && px * dirX + pz * dirZ > 0.05) {
+      const forwardDot = px * dirX + pz * dirZ;
+      const lateralDist = Math.abs(px * dirZ - pz * dirX);
+      if (pDist < 0.88 && forwardDot > 0.08 && lateralDist < 0.36) {
         mustYieldPed = true;
         break;
       }
