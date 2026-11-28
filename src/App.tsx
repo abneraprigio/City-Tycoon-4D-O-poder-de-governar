@@ -5,6 +5,7 @@ import { LeftDock } from './components/LeftDock';
 import { RightInspector } from './components/RightInspector';
 import { BottomBuildDock } from './components/BottomBuildDock';
 import { BottomTicker } from './components/BottomTicker';
+import { TutorialCoachmark } from './components/TutorialCoachmark';
 import { GameModals } from './components/Modals';
 import { useGameStore } from './store/useGameStore';
 
@@ -47,6 +48,7 @@ export default function App() {
         <DiagnosticsHud />
         <LeftDock />
         <RightInspector />
+        <TutorialCoachmark />
         <BottomBuildDock />
         <BottomTicker />
         <GameModals />

@@ -9,13 +9,23 @@ import {
 import { getTile } from '../src/simulation/tickEngine';
 import { UrbanNavigationCache } from '../src/simulation/navigation/routeCache';
 import { findNearestPedestrianNode } from '../src/simulation/navigation/pedestrianGraph';
-import { isPointBlockedForPedestrian, tileKey } from '../src/simulation/navigation/obstacleSystem';
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  computeBuildingAccess,
+  isPointBlockedForPedestrian,
+  tileKey,
+} from '../src/simulation/navigation/obstacleSystem';
 import {
   findAvailableInteractionSpot,
   reserveInteractionSpot,
   sweepSegmentCapsule,
 } from '../src/simulation/navigation/worldRegistry';
-import { WORLD_SCALE, getCitizenHeightWorld } from '../src/simulation/worldScale';
+import {
+  WORLD_SCALE,
+  getCitizenHeightWorld,
+  getHumanSpeedMps,
+} from '../src/simulation/worldScale';
 import { reconcileHouseholds, getResidenceCapacity } from '../src/simulation/agents/householdEngine';
 import { reconcileWorkplaces, getWorkplaceSlotCapacity } from '../src/simulation/agents/employmentEngine';
 import { stepCitizenEcosystem } from '../src/simulation/agents/citizenEngine';
@@ -24,7 +34,11 @@ import {
   createInitialTrafficState,
   stepTrafficEngine,
 } from '../src/simulation/traffic/trafficEngine';
-import { createDefaultTimeConfig } from '../src/simulation/core/simulationClock';
+import {
+  SimulationClock,
+  createDefaultTimeConfig,
+} from '../src/simulation/core/simulationClock';
+import { LOCAL_ASSET_MANIFEST } from '../src/engine/assetLoader';
 import { CitizenAgent } from '../src/types/game';
 
 function resetStore() {
@@ -132,6 +146,7 @@ test('3. Entrada e saída de edifícios oculta NPC dentro do prédio (occupantId
 
   const workTile = fresh.tiles.find((t) => t.building?.type === 'padaria')!;
   const workplace = workTile.building!;
+  const access = computeBuildingAccess(fresh.tiles, workTile);
   const c: CitizenAgent = {
     ...fresh.citizens[0],
     employedAtId: workplace.id,
@@ -139,30 +154,33 @@ test('3. Entrada e saída de edifícios oculta NPC dentro do prédio (occupantId
     scheduleProfile: 'clt',
     staggerMinutes: 0,
     insideBuildingId: null,
-    x: workTile.x + 0.1,
-    z: workTile.z + 0.1,
-    path: [{ x: workTile.x, z: workTile.z }],
+    x: access.sidewalkPoint.x,
+    z: access.sidewalkPoint.z,
+    lastValidX: access.sidewalkPoint.x,
+    lastValidZ: access.sidewalkPoint.z,
+    path: [{ x: access.entrancePoint.x, z: access.entrancePoint.z }],
     pathIndex: 0,
     targetBuildingId: workplace.id,
     behaviorState: 'WalkingToDestination',
     intent: 'work',
     activityUntilHour: 0,
-    decisionCooldown: 0,
+    activityMinDurationHours: 2.0,
+    decisionCooldown: 5,
   };
 
-  // Step during work hour (09:30 on day 2 - weekday) until citizen completes final 0.14-tile step to entrance
-  for (let i = 0; i < 4; i++) {
+  // Walk from sidewalk into front door entrance along realistic human pace
+  for (let i = 0; i < 20 && !c.insideBuildingId; i++) {
     stepCitizenEcosystem({
       tiles: fresh.tiles,
       citizens: [c],
       households: [],
       workplaces: [],
       navCache: cache,
-      hourOfDay: 9.5 + i * 0.02,
+      hourOfDay: 9.5 + i * 0.005,
       day: 2,
       year: 1,
       physicalDt: 0.25,
-      calendarHoursDelta: 0.02,
+      calendarHoursDelta: 0.005,
       timeConfig: createDefaultTimeConfig(),
       indicators: fresh.indicators,
       economy: fresh.economy,
@@ -470,7 +488,6 @@ test('11. SweepSegmentCapsule garante trajeto casa-trabalho sem atravessar muros
       WORLD_SCALE.pedestrianRadiusTile * 0.85,
       {
         allowedBuildingId: i === 0 ? residence.building!.id : workplace.building!.id,
-        allowDirectCenterEntry: i === 0 || i === route.points.length - 2,
       },
     );
     assert.equal(
@@ -479,6 +496,29 @@ test('11. SweepSegmentCapsule garante trajeto casa-trabalho sem atravessar muros
       `Segmento ${i} (${a.x.toFixed(2)},${a.z.toFixed(2)})->(${b.x.toFixed(2)},${b.z.toFixed(2)}) colidiu com ${swept.hitObjectId} (${swept.reason})`,
     );
   }
+
+  // Verify back/side wall blocking: even with allowedBuildingId, back wall entry MUST be blocked
+  const workAccess = computeBuildingAccess(fresh.tiles, workplace);
+  const backDirX = workplace.x - workAccess.entrancePoint.x;
+  const backDirZ = workplace.z - workAccess.entrancePoint.z;
+  const backLen = Math.hypot(backDirX, backDirZ) || 1;
+  const backX = workplace.x + (backDirX / backLen) * 0.42;
+  const backZ = workplace.z + (backDirZ / backLen) * 0.42;
+  const backWallSweep = sweepSegmentCapsule(
+    cache.worldRegistry,
+    fresh.tiles,
+    backX,
+    backZ,
+    workplace.x,
+    workplace.z,
+    WORLD_SCALE.pedestrianRadiusTile * 0.85,
+    { allowedBuildingId: workplace.building!.id },
+  );
+  assert.equal(
+    backWallSweep.hit,
+    true,
+    'Entrada pelas costas do edifício deve continuar bloqueada mesmo com allowedBuildingId',
+  );
 });
 
 test('12. Dois pedestres em sentido oposto mantêm separação e não se atravessam', () => {
@@ -604,27 +644,58 @@ test('13. Banco de praça usa InteractionSpot exclusivo e ativa animação Sit a
     decisionCooldown: 5,
   };
 
-  stepCitizenBehaviorAndMotion(
-    sitter,
-    [sitter],
-    fresh.tiles,
-    cache,
-    15,
-    2,
-    0.1,
-    0.005,
-    cfg,
-    fresh.indicators,
-    fresh.economy,
-    false,
-    false,
-    [],
-  );
+  // Progress smoothly through Bench FSM: WalkSlow (approaching) -> Idle (turning) -> Sit
+  for (let step = 0; step < 30 && sitter.benchPhase !== 'sitting'; step++) {
+    stepCitizenBehaviorAndMotion(
+      sitter,
+      [sitter],
+      fresh.tiles,
+      cache,
+      15,
+      2,
+      0.1,
+      0.002,
+      cfg,
+      fresh.indicators,
+      fresh.economy,
+      false,
+      false,
+      [],
+    );
+  }
 
+  assert.equal(sitter.benchPhase, 'sitting');
   assert.equal(sitter.animState, 'Sit');
   assert.equal(sitter.insideBuildingId, null);
   assert.equal(sitter.movementState, 'stopped');
   assert.ok(Math.hypot(sitter.x - spot1.x, sitter.z - spot1.z) < 0.05);
+
+  // Expire sitting duration -> transitions cleanly to StandUp -> releases InteractionSpot
+  sitter.activityUntilHour = 0.01;
+  let sawStandUp = false;
+  for (let step = 0; step < 12 && sitter.occupiedSpotId !== null; step++) {
+    stepCitizenBehaviorAndMotion(
+      sitter,
+      [sitter],
+      fresh.tiles,
+      cache,
+      16,
+      2,
+      0.1,
+      0.01,
+      cfg,
+      fresh.indicators,
+      fresh.economy,
+      false,
+      false,
+      [],
+    );
+    if ((sitter.animState as string) === 'StandUp') sawStandUp = true;
+  }
+
+  assert.equal(sawStandUp, true, 'Ao encerrar descanso, cidadão deve passar por StandUp');
+  assert.equal(sitter.occupiedSpotId, null, 'Assento deve ser liberado após levantar');
+  assert.equal(sitter.benchPhase, null);
 });
 
 test('14. Pedestre na faixa reduz velocidade e aguarda veículo próximo', () => {
@@ -770,4 +841,137 @@ test('16. Escala métrica e estado inicial humanizado mantêm viewport aberto (>
   );
   assert.ok(WORLD_SCALE.vehicleSpecs.bus.length > WORLD_SCALE.vehicleSpecs.sedan.length);
 });
+
+test('17. Velocidades métricas reais e SimulationClock invariante (nunca NaN entre 1x e 8x)', () => {
+  const adultMps = getHumanSpeedMps(32, 'normal', 11);
+  const elderMps = getHumanSpeedMps(72, 'normal', 11);
+  const runMps = getHumanSpeedMps(25, 'run', 11);
+  assert.ok(adultMps >= 1.0 && adultMps <= 1.5, `Adulto normal esperado 1.0..1.5 m/s, obteve ${adultMps}`);
+  assert.ok(elderMps >= 0.7 && elderMps <= 1.0, `Idoso esperado 0.7..1.0 m/s, obteve ${elderMps}`);
+  assert.ok(runMps >= 2.5 && runMps <= 3.0, `Corrida esperada 2.5..3.0 m/s, obteve ${runMps}`);
+
+  const clock = new SimulationClock();
+  const cfg = createDefaultTimeConfig();
+  for (const spd of [1, 2, 4, 8] as const) {
+    assert.equal(clock.computePhysicalScale(spd), 1.0);
+    const step = clock.step(0.05, spd, cfg);
+    assert.ok(Number.isFinite(step.physicalScale) && step.physicalScale === 1.0);
+    assert.ok(Number.isFinite(step.physicalDt) && step.physicalDt > 0);
+    assert.ok(Number.isFinite(step.alpha) && step.alpha >= 0 && step.alpha < 1);
+  }
+});
+
+test('18. Necessidades não atendidas são registradas estritamente sem fallback falso para praça/prefeitura', () => {
+  const fresh = buildFreshCityState('Teste Demanda Saúde', 'Prefeito');
+  const cache = new UrbanNavigationCache();
+  cache.ensureFresh(fresh.tiles, 1);
+  const cfg = createDefaultTimeConfig();
+
+  // Ensure no posto_saude or hospital exists on starter neighborhood
+  assert.equal(
+    fresh.tiles.some((t) => t.building?.type === 'posto_saude' || t.building?.type === 'hospital'),
+    false,
+  );
+
+  const sickCitizen: CitizenAgent = {
+    ...fresh.citizens[0],
+    health: 22,
+    insideBuildingId: null,
+    path: [],
+    pathIndex: 0,
+    decisionCooldown: 0,
+    activityUntilHour: 0,
+    unmetDemandCategory: null,
+  };
+
+  stepCitizenBehaviorAndMotion(
+    sickCitizen,
+    [sickCitizen],
+    fresh.tiles,
+    cache,
+    11,
+    2,
+    0.1,
+    0.01,
+    cfg,
+    fresh.indicators,
+    fresh.economy,
+    false,
+    true,
+    [],
+  );
+
+  assert.equal(sickCitizen.unmetDemandCategory, 'health');
+  assert.notEqual(sickCitizen.targetBuildingId, 'b_praca_init_praca');
+});
+
+test('19. Todos os modelos .glb do manifesto existem, possuem cabeçalho glTF 2.0 válido e rigs/animações corretas', () => {
+  const allEntries: [string, string][] = [
+    ...Object.entries(LOCAL_ASSET_MANIFEST.buildings).map(([k, v]) => [`building:${k}`, v] as [string, string]),
+    ...Object.entries(LOCAL_ASSET_MANIFEST.vehicles).map(([k, v]) => [`vehicle:${k}`, v] as [string, string]),
+    ...Object.entries(LOCAL_ASSET_MANIFEST.characters).map(([k, v]) => [`character:${k}`, v] as [string, string]),
+    ...Object.entries(LOCAL_ASSET_MANIFEST.vegetation).map(([k, v]) => [`vegetation:${k}`, v] as [string, string]),
+    ...Object.entries(LOCAL_ASSET_MANIFEST.urban).map(([k, v]) => [`urban:${k}`, v] as [string, string]),
+  ];
+
+  assert.ok(allEntries.length >= 17, `Esperado >=17 ativos no manifesto, obteve ${allEntries.length}`);
+
+  const requiredClips = [
+    'Idle', 'WalkSlow', 'Walk', 'WalkFast', 'Run', 'Sit', 'StandUp', 'Talk', 'Wait', 'Shop', 'Work',
+  ];
+
+  for (const [label, webPath] of allEntries) {
+    const absPath = path.resolve(process.cwd(), 'public', webPath.replace(/^\/+/, ''));
+    assert.equal(fs.existsSync(absPath), true, `Arquivo GLB ausente em disco: ${absPath}`);
+    const buf = fs.readFileSync(absPath);
+    assert.ok(buf.byteLength > 128, `GLB vazio: ${label}`);
+    // Binary glTF header: magic 'glTF' (0x46546C67), version 2
+    assert.equal(buf.readUInt32LE(0), 0x46546c67, `Magic glTF inválido em ${label}`);
+    assert.equal(buf.readUInt32LE(4), 2, `Versão glTF != 2 em ${label}`);
+    const jsonChunkLen = buf.readUInt32LE(12);
+    assert.equal(buf.readUInt32LE(16), 0x4e4f534a, `Chunk JSON inválido em ${label}`);
+    const gltf = JSON.parse(buf.subarray(20, 20 + jsonChunkLen).toString('utf8'));
+    assert.ok(Array.isArray(gltf.meshes) && gltf.meshes.length > 0, `GLB sem meshes: ${label}`);
+
+    if (label.startsWith('character:')) {
+      assert.ok(Array.isArray(gltf.skins) && gltf.skins.length > 0, `${label} deve possuir skin (SkinnedMesh)`);
+      const clipNames = (gltf.animations || []).map((a: { name?: string }) => a.name);
+      for (const req of requiredClips) {
+        assert.ok(clipNames.includes(req), `${label} precisa da animação ${req}`);
+      }
+      const matNames = (gltf.materials || []).map((m: { name?: string }) => m.name);
+      assert.ok(matNames.includes('mat_shirt'), `${label} precisa do material mat_shirt`);
+    }
+  }
+});
+
+test('20. Bairro Piloto inicial possui diversidade residencial, serviços, lazer e 24 NPCs visíveis', () => {
+  const fresh = buildFreshCityState('Bairro Piloto', 'Prefeito');
+  const typeCounts = new Map<string, number>();
+  for (const t of fresh.tiles) {
+    if (t.building) {
+      typeCounts.set(t.building.type, (typeCounts.get(t.building.type) ?? 0) + 1);
+    }
+  }
+
+  const totalHomes =
+    (typeCounts.get('casa_popular') ?? 0) +
+    (typeCounts.get('casa_media') ?? 0) +
+    (typeCounts.get('condominio') ?? 0);
+  assert.equal(totalHomes, 6, 'Bairro Piloto deve iniciar com 6 moradias variadas');
+  assert.ok((typeCounts.get('casa_popular') ?? 0) >= 1);
+  assert.ok((typeCounts.get('casa_media') ?? 0) >= 1);
+  assert.ok((typeCounts.get('condominio') ?? 0) >= 1);
+  assert.ok((typeCounts.get('praca') ?? 0) >= 1);
+  assert.ok((typeCounts.get('parque') ?? 0) >= 1);
+  assert.ok((typeCounts.get('padaria') ?? 0) >= 1);
+  assert.ok((typeCounts.get('mercado') ?? 0) >= 1);
+  assert.ok((typeCounts.get('escola') ?? 0) >= 1);
+  assert.ok((typeCounts.get('prefeitura') ?? 0) >= 1);
+
+  assert.equal(fresh.citizens.length, 24, 'Deve iniciar com exatamente 24 NPCs visíveis');
+  assert.equal(fresh.indicators.population, 150, 'População estatística separada de NPCs visíveis (150)');
+  assert.equal(fresh.indicators.housingCapacity, 400);
+});
+
 

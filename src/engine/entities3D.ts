@@ -9,7 +9,13 @@ import {
 } from '../types/game';
 import { getTilePadElevation, tileToWorld, worldToTile } from './terrainAndRoads';
 import { getSignalAspectForDirection } from '../simulation/traffic/trafficSignals';
-import { WORLD_SCALE, getCitizenHeightWorld } from '../simulation/worldScale';
+import { WORLD_SCALE, getCitizenHeightWorld, metersToTile } from '../simulation/worldScale';
+import {
+  CityAssetManager,
+  LOCAL_ASSET_MANIFEST,
+  LoadedGltfAsset,
+  cloneGltfAsset,
+} from './assetLoader';
 
 export type VehicleKind =
   | 'hatch'
@@ -183,6 +189,7 @@ export interface TrafficAndCitizenSystem {
     pedestrianDensity: number,
     cameraTarget: THREE.Vector3,
     detailDistance: number,
+    alpha?: number,
   ) => void;
   pickVehicleAt: (wx: number, wz: number) => VehicleEntity | null;
   getVehicleById: (id: string) => VehicleEntity | null;
@@ -214,6 +221,28 @@ interface HumanoidRig {
   backpackMat: THREE.MeshStandardMaterial;
 }
 
+type CharacterVariantKey = 'adult' | 'elder' | 'youth';
+
+interface GlbCharacterRig {
+  variant: CharacterVariantKey;
+  group: THREE.Group;
+  mixer: THREE.AnimationMixer;
+  actions: Partial<Record<CitizenAnimState, THREE.AnimationAction>>;
+  activeState: CitizenAnimState;
+  shirtMat?: THREE.MeshStandardMaterial;
+  pantsMat?: THREE.MeshStandardMaterial;
+  skinMat?: THREE.MeshStandardMaterial;
+  hairMat?: THREE.MeshStandardMaterial;
+  clonedMaterials: THREE.Material[];
+}
+
+interface GlbVehicleRig {
+  kind: 'hatch' | 'sedan' | 'bus' | 'truck';
+  group: THREE.Group;
+  bodyMat?: THREE.MeshStandardMaterial;
+  clonedMaterials: THREE.Material[];
+}
+
 function hashStr(s: string): number {
   let h = 2166136261;
   for (let i = 0; i < s.length; i++) {
@@ -221,6 +250,12 @@ function hashStr(s: string): number {
     h = Math.imul(h, 16777619);
   }
   return h >>> 0;
+}
+
+function lerpAngle(a: number, b: number, t: number): number {
+  let diff = ((b - a + Math.PI) % (Math.PI * 2)) - Math.PI;
+  if (diff < -Math.PI) diff += Math.PI * 2;
+  return a + diff * t;
 }
 
 function buildHumanoidAnimationClips(): Record<CitizenAnimState, THREE.AnimationClip> {
@@ -272,10 +307,19 @@ function buildHumanoidAnimationClips(): Record<CitizenAnimState, THREE.Animation
     return new THREE.AnimationClip(name, 1.0, [lLeg, rLeg, lArm, rArm, bodyBob]);
   };
 
+  const standUpClip = new THREE.AnimationClip('StandUp', 0.65, [
+    new THREE.NumberKeyframeTrack('leftLeg.rotation[x]', [0, 0.25, 0.5, 0.65], [-1.32, -0.75, -0.2, 0]),
+    new THREE.NumberKeyframeTrack('rightLeg.rotation[x]', [0, 0.25, 0.5, 0.65], [-1.32, -0.75, -0.2, 0]),
+    new THREE.NumberKeyframeTrack('leftArm.rotation[x]', [0, 0.25, 0.5, 0.65], [-0.35, -0.5, -0.2, 0]),
+    new THREE.NumberKeyframeTrack('rightArm.rotation[x]', [0, 0.25, 0.5, 0.65], [-0.35, -0.5, -0.2, 0]),
+    new THREE.NumberKeyframeTrack('bodyRoot.position[y]', [0, 0.25, 0.5, 0.65], [-0.02, -0.01, 0, 0]),
+  ]);
+
   return {
     Idle: makeCycle('Idle', 0.015, 0.035, 0.004, 0),
     Wait: makeCycle('Wait', 0.0, 0.045, 0.003, -0.14),
     Sit: makeCycle('Sit', 0.0, 0.03, 0.0, -0.35, -1.35, -0.02),
+    StandUp: standUpClip,
     WalkSlow: makeCycle('WalkSlow', 0.4, 0.32, 0.012, 0),
     Walk: makeCycle('Walk', 0.58, 0.48, 0.018, 0),
     WalkFast: makeCycle('WalkFast', 0.74, 0.65, 0.024, 0),
@@ -302,7 +346,9 @@ function mapRoleToVehicleKind(sim: RoadVehicleSim, seed: number): VehicleKind {
 export function createTrafficAndCitizenSystem(
   scene: THREE.Scene,
   isSoftwareGl: boolean,
+  assetManager?: CityAssetManager,
 ): TrafficAndCitizenSystem {
+  let systemDisposed = false;
   const maxVehicles = 52;
   const maxSignals = 48;
   const maxDetailedCitizens = isSoftwareGl ? 24 : 44;
@@ -387,7 +433,148 @@ export function createTrafficAndCitizenSystem(
   const vehicles: VehicleEntity[] = [];
   const vehicleWheelPhase = new Map<string, number>();
 
-  // --- 2. Articulated Pooled 3D Humanoids with AnimationMixer ---
+  // --- 2. Optional Loaded GLB Pools for Rigged Citizens & Vehicles ---
+  const glbCharTemplates: Partial<Record<CharacterVariantKey, LoadedGltfAsset>> = {};
+  const glbCharPools: Record<CharacterVariantKey, GlbCharacterRig[]> = {
+    adult: [],
+    elder: [],
+    youth: [],
+  };
+  const glbCharGroup = new THREE.Group();
+  scene.add(glbCharGroup);
+
+  const glbVehTemplates: Partial<Record<'hatch' | 'sedan' | 'bus' | 'truck', LoadedGltfAsset>> = {};
+  const glbVehPools: Record<'hatch' | 'sedan' | 'bus' | 'truck', GlbVehicleRig[]> = {
+    hatch: [],
+    sedan: [],
+    bus: [],
+    truck: [],
+  };
+  const glbVehGroup = new THREE.Group();
+  scene.add(glbVehGroup);
+
+  const createGlbCharacterRig = (variant: CharacterVariantKey, tpl: LoadedGltfAsset): GlbCharacterRig => {
+    const cloned = cloneGltfAsset(tpl);
+    const clonedMaterials: THREE.Material[] = [];
+    let shirtMat: THREE.MeshStandardMaterial | undefined;
+    let pantsMat: THREE.MeshStandardMaterial | undefined;
+    let skinMat: THREE.MeshStandardMaterial | undefined;
+    let hairMat: THREE.MeshStandardMaterial | undefined;
+
+    cloned.scene.traverse((obj) => {
+      if ((obj as THREE.Mesh).isMesh) {
+        const mesh = obj as THREE.Mesh;
+        mesh.castShadow = !isSoftwareGl;
+        mesh.receiveShadow = true;
+        const cloneMat = (m: THREE.Material) => {
+          const cm = m.clone() as THREE.MeshStandardMaterial;
+          clonedMaterials.push(cm);
+          if (cm.name === 'mat_shirt') shirtMat = cm;
+          else if (cm.name === 'mat_pants') pantsMat = cm;
+          else if (cm.name === 'mat_skin') skinMat = cm;
+          else if (cm.name === 'mat_hair') hairMat = cm;
+          return cm;
+        };
+        if (Array.isArray(mesh.material)) {
+          mesh.material = mesh.material.map(cloneMat);
+        } else if (mesh.material) {
+          mesh.material = cloneMat(mesh.material);
+        }
+      }
+    });
+
+    const mixer = new THREE.AnimationMixer(cloned.scene);
+    const actions: Partial<Record<CitizenAnimState, THREE.AnimationAction>> = {};
+    const stateNames: CitizenAnimState[] = [
+      'Idle', 'Wait', 'Sit', 'StandUp', 'WalkSlow', 'Walk', 'WalkFast', 'Run', 'Talk', 'Shop', 'Work',
+    ];
+    for (const sName of stateNames) {
+      const clip = THREE.AnimationClip.findByName(cloned.animations, sName);
+      if (clip) {
+        const act = mixer.clipAction(clip);
+        act.setLoop(sName === 'StandUp' ? THREE.LoopOnce : THREE.LoopRepeat, sName === 'StandUp' ? 1 : Infinity);
+        act.clampWhenFinished = sName === 'StandUp';
+        actions[sName] = act;
+      }
+    }
+    actions.Idle?.play();
+    cloned.scene.visible = false;
+    glbCharGroup.add(cloned.scene);
+
+    return {
+      variant,
+      group: cloned.scene,
+      mixer,
+      actions,
+      activeState: 'Idle',
+      shirtMat,
+      pantsMat,
+      skinMat,
+      hairMat,
+      clonedMaterials,
+    };
+  };
+
+  const createGlbVehicleRig = (
+    kind: 'hatch' | 'sedan' | 'bus' | 'truck',
+    tpl: LoadedGltfAsset,
+  ): GlbVehicleRig => {
+    const cloned = cloneGltfAsset(tpl);
+    const clonedMaterials: THREE.Material[] = [];
+    let bodyMat: THREE.MeshStandardMaterial | undefined;
+
+    cloned.scene.traverse((obj) => {
+      if ((obj as THREE.Mesh).isMesh) {
+        const mesh = obj as THREE.Mesh;
+        mesh.castShadow = !isSoftwareGl;
+        mesh.receiveShadow = true;
+        const cloneMat = (m: THREE.Material) => {
+          const cm = m.clone() as THREE.MeshStandardMaterial;
+          clonedMaterials.push(cm);
+          if (cm.name === 'mat_body') bodyMat = cm;
+          return cm;
+        };
+        if (Array.isArray(mesh.material)) {
+          mesh.material = mesh.material.map(cloneMat);
+        } else if (mesh.material) {
+          mesh.material = cloneMat(mesh.material);
+        }
+      }
+    });
+    cloned.scene.visible = false;
+    glbVehGroup.add(cloned.scene);
+    return {
+      kind,
+      group: cloned.scene,
+      bodyMat,
+      clonedMaterials,
+    };
+  };
+
+  if (assetManager) {
+    (['adult', 'elder', 'youth'] as CharacterVariantKey[]).forEach((variant) => {
+      const url = LOCAL_ASSET_MANIFEST.characters[variant];
+      if (assetManager.hasRegisteredAsset(url)) {
+        void assetManager.loadGltf(`char_${variant}`, url).then((loaded) => {
+          if (loaded && !systemDisposed) {
+            glbCharTemplates[variant] = loaded;
+          }
+        });
+      }
+    });
+    (['hatch', 'sedan', 'bus', 'truck'] as const).forEach((vk) => {
+      const url = LOCAL_ASSET_MANIFEST.vehicles[vk];
+      if (assetManager.hasRegisteredAsset(url)) {
+        void assetManager.loadGltf(`veh_${vk}`, url).then((loaded) => {
+          if (loaded && !systemDisposed) {
+            glbVehTemplates[vk] = loaded;
+          }
+        });
+      }
+    });
+  }
+
+  // --- 3. Articulated Procedural Fallback Pooled 3D Humanoids with AnimationMixer ---
   const clips = buildHumanoidAnimationClips();
   const limbGeo = new THREE.BoxGeometry(0.055, 0.17, 0.055);
   limbGeo.translate(0, -0.085, 0);
@@ -489,7 +676,8 @@ export function createTrafficAndCitizenSystem(
     const actions = {} as Record<CitizenAnimState, THREE.AnimationAction>;
     (Object.keys(clips) as CitizenAnimState[]).forEach((stateKey) => {
       const action = mixer.clipAction(clips[stateKey]);
-      action.setLoop(THREE.LoopRepeat, Infinity);
+      action.setLoop(stateKey === 'StandUp' ? THREE.LoopOnce : THREE.LoopRepeat, stateKey === 'StandUp' ? 1 : Infinity);
+      action.clampWhenFinished = stateKey === 'StandUp';
       actions[stateKey] = action;
     });
     actions.Idle.play();
@@ -536,7 +724,7 @@ export function createTrafficAndCitizenSystem(
   });
 
   const syncRoads = (_tiles: TileData[]) => {
-    // Authoritative vehicles come from simulation TrafficEngine; nothing needed here.
+    // Authoritative vehicles come from simulation TrafficEngine.
   };
 
   let animTime = 0;
@@ -553,7 +741,9 @@ export function createTrafficAndCitizenSystem(
     pedestrianDensity: number,
     cameraTarget: THREE.Vector3,
     detailDistance: number,
+    alpha = 1,
   ) => {
+    const safeAlpha = Number.isFinite(alpha) ? Math.min(1, Math.max(0, alpha)) : 1;
     if (!simPaused) {
       animTime += dt * Math.max(0.5, Math.min(2.2, speedMultiplier));
     }
@@ -573,7 +763,6 @@ export function createTrafficAndCitizenSystem(
       const tile = tiles[sig.z * GRID_SIZE + sig.x];
       const baseY = (tile ? getTilePadElevation(tile) : 0.06) + 0.05;
 
-      // Two corner posts per signalized intersection (NS & EW)
       const nsAspect = getSignalAspectForDirection(sig, 0, 1);
       const ewAspect = getSignalAspectForDirection(sig, 1, 0);
 
@@ -606,27 +795,39 @@ export function createTrafficAndCitizenSystem(
     signalLensInst.instanceMatrix.needsUpdate = true;
     if (signalLensInst.instanceColor) signalLensInst.instanceColor.needsUpdate = true;
 
-    // --- 2. Render Simulation-Driven Vehicles ---
+    // --- 2. Render Simulation-Driven Vehicles (Interpolated + GLB for Hatch/Sedan/Bus/Truck) ---
     vehicles.length = 0;
     const vCount = Math.min(maxVehicles, simVehicles.length);
+    let instBodyCount = 0;
     let wheelCount = 0;
     let hlCount = 0;
     let tlCount = 0;
     let beaconCount = 0;
+    const usedGlbVeh: Record<'hatch' | 'sedan' | 'bus' | 'truck', number> = {
+      hatch: 0,
+      sedan: 0,
+      bus: 0,
+      truck: 0,
+    };
 
     for (let i = 0; i < vCount; i++) {
       const sv = simVehicles[i];
+      if (!Number.isFinite(sv.x) || !Number.isFinite(sv.z)) continue;
       const seed = hashStr(sv.id);
       const kind = mapRoleToVehicleKind(sv, seed);
       const spec = VEHICLE_SPECS[kind];
 
-      const [wxCenter, wzCenter] = tileToWorld(sv.x, sv.z);
+      const interpTx = sv.prevX !== undefined ? THREE.MathUtils.lerp(sv.prevX, sv.x, safeAlpha) : sv.x;
+      const interpTz = sv.prevZ !== undefined ? THREE.MathUtils.lerp(sv.prevZ, sv.z, safeAlpha) : sv.z;
+      const interpYaw = sv.prevYaw !== undefined ? lerpAngle(sv.prevYaw, sv.yaw, safeAlpha) : sv.yaw;
+
+      const [wxCenter, wzCenter] = tileToWorld(interpTx, interpTz);
       const coords = worldToTile(wxCenter, wzCenter);
       const tile = coords ? tiles[coords[1] * GRID_SIZE + coords[0]] : null;
       const roadBaseY = (tile ? getTilePadElevation(tile) : 0.06) + 0.058;
 
-      const dirX = Math.sin(sv.yaw);
-      const dirZ = Math.cos(sv.yaw);
+      const dirX = Math.sin(interpYaw);
+      const dirZ = Math.cos(interpYaw);
       const laneOff =
         kind === 'moto'
           ? 0.17
@@ -635,7 +836,6 @@ export function createTrafficAndCitizenSystem(
             : 0.24;
       const px = wxCenter - dirZ * laneOff;
       const pz = wzCenter + dirX * laneOff;
-
       const isBraking = sv.braking || sv.waitingAtSignal || sv.waitingForCrosswalk || sv.speed < 0.05;
 
       vehicles.push({
@@ -643,11 +843,32 @@ export function createTrafficAndCitizenSystem(
         kind,
         x: px,
         z: pz,
-        rotY: sv.yaw,
+        rotY: interpYaw,
         currentSpeed: sv.speed,
         braking: isBraking,
         color: sv.color,
       });
+
+      const camDist = Math.hypot(px - cameraTarget.x, pz - cameraTarget.z);
+      const glbKind =
+        kind === 'hatch' || kind === 'sedan' || kind === 'bus' || kind === 'truck' ? kind : null;
+      const tpl = glbKind ? glbVehTemplates[glbKind] : undefined;
+
+      if (glbKind && tpl && camDist <= detailDistance * 1.45) {
+        const pool = glbVehPools[glbKind];
+        const idx = usedGlbVeh[glbKind]++;
+        if (!pool[idx]) {
+          pool[idx] = createGlbVehicleRig(glbKind, tpl);
+        }
+        const vr = pool[idx];
+        vr.group.visible = true;
+        vr.group.position.set(px, roadBaseY, pz);
+        vr.group.rotation.set(0, interpYaw, 0);
+        if (vr.bodyMat) {
+          vr.bodyMat.color.setHex(sv.color);
+        }
+        continue;
+      }
 
       if (!simPaused) {
         const prevPhase = vehicleWheelPhase.get(sv.id) ?? 0;
@@ -657,21 +878,22 @@ export function createTrafficAndCitizenSystem(
 
       // Body
       _dummy.position.set(px, roadBaseY + spec.wheelR + spec.bodyH * 0.5, pz);
-      _dummy.rotation.set(0, sv.yaw, 0);
+      _dummy.rotation.set(0, interpYaw, 0);
       _dummy.scale.set(spec.bodyW, spec.bodyH, spec.bodyL);
       _dummy.updateMatrix();
-      bodyInst.setMatrixAt(i, _dummy.matrix);
+      bodyInst.setMatrixAt(instBodyCount, _dummy.matrix);
       _color.setHex(sv.color);
-      bodyInst.setColorAt(i, _color);
+      bodyInst.setColorAt(instBodyCount, _color);
 
       // Cabin
       const cabX = px + dirX * spec.cabZOffset;
       const cabZ = pz + dirZ * spec.cabZOffset;
       _dummy.position.set(cabX, roadBaseY + spec.wheelR + spec.bodyH + spec.cabH * 0.45, cabZ);
-      _dummy.rotation.set(0, sv.yaw, 0);
+      _dummy.rotation.set(0, interpYaw, 0);
       _dummy.scale.set(spec.cabW, spec.cabH, spec.cabL);
       _dummy.updateMatrix();
-      cabInst.setMatrixAt(i, _dummy.matrix);
+      cabInst.setMatrixAt(instBodyCount, _dummy.matrix);
+      instBodyCount++;
 
       // 4 Wheels rotating cleanly with traveled distance
       const wxOff = spec.bodyW * 0.48;
@@ -686,7 +908,7 @@ export function createTrafficAndCitizenSystem(
         const wpx = px + lx * dirZ + lz * dirX;
         const wpz = pz - lx * dirX + lz * dirZ;
         _dummy.position.set(wpx, roadBaseY + spec.wheelR, wpz);
-        _dummy.rotation.set(wheelRotX, sv.yaw, 0);
+        _dummy.rotation.set(wheelRotX, interpYaw, 0);
         _dummy.scale.set(spec.wheelW, spec.wheelR, spec.wheelR);
         _dummy.updateMatrix();
         wheelInst.setMatrixAt(wheelCount++, _dummy.matrix);
@@ -699,7 +921,7 @@ export function createTrafficAndCitizenSystem(
       for (const side of [-1, 1]) {
         const lx = side * lightW;
         _dummy.position.set(px + lx * dirZ + halfL * dirX, lightY, pz - lx * dirX + halfL * dirZ);
-        _dummy.rotation.set(0, sv.yaw, 0);
+        _dummy.rotation.set(0, interpYaw, 0);
         _dummy.scale.set(0.05, 0.035, 0.02);
         _dummy.updateMatrix();
         headLightInst.setMatrixAt(hlCount++, _dummy.matrix);
@@ -714,15 +936,22 @@ export function createTrafficAndCitizenSystem(
       // Emergency lightbar
       if (kind === 'police' || kind === 'ambulance' || kind === 'fire') {
         _dummy.position.set(cabX, roadBaseY + spec.wheelR + spec.bodyH + spec.cabH + 0.025, cabZ);
-        _dummy.rotation.set(0, sv.yaw, 0);
+        _dummy.rotation.set(0, interpYaw, 0);
         _dummy.scale.set(spec.cabW * 0.68, 0.035, 0.065);
         _dummy.updateMatrix();
         beaconInst.setMatrixAt(beaconCount++, _dummy.matrix);
       }
     }
 
-    bodyInst.count = vCount;
-    cabInst.count = vCount;
+    (['hatch', 'sedan', 'bus', 'truck'] as const).forEach((vk) => {
+      const pool = glbVehPools[vk];
+      for (let k = usedGlbVeh[vk]; k < pool.length; k++) {
+        pool[k].group.visible = false;
+      }
+    });
+
+    bodyInst.count = instBodyCount;
+    cabInst.count = instBodyCount;
     wheelInst.count = wheelCount;
     headLightInst.count = hlCount;
     tailLightInst.count = tlCount;
@@ -736,9 +965,14 @@ export function createTrafficAndCitizenSystem(
     tailLightInst.instanceMatrix.needsUpdate = true;
     beaconInst.instanceMatrix.needsUpdate = true;
 
-    // --- 3. Articulated Citizens with AnimationMixer & Building Hiding ---
-    let nearIdx = 0;
+    // --- 3. Articulated Citizens (GLB SkinnedMesh + Procedural Fallback + Interpolation) ---
+    let nearProcIdx = 0;
     let farIdx = 0;
+    const usedGlbChar: Record<CharacterVariantKey, number> = {
+      adult: 0,
+      elder: 0,
+      youth: 0,
+    };
     const densityCap = Math.max(
       12,
       Math.round(citizens.length * Math.min(1.5, Math.max(0.2, pedestrianDensity))),
@@ -747,10 +981,14 @@ export function createTrafficAndCitizenSystem(
 
     for (let i = 0; i < citTotal; i++) {
       const cit = citizens[i];
-      // Hide citizen cleanly when inside a building
-      if (cit.insideBuildingId) continue;
+      if (cit.insideBuildingId || !Number.isFinite(cit.x) || !Number.isFinite(cit.z)) continue;
 
-      const [wx, wz] = tileToWorld(cit.x, cit.z);
+      const interpTx = cit.prevX !== undefined ? THREE.MathUtils.lerp(cit.prevX, cit.x, safeAlpha) : cit.x;
+      const interpTz = cit.prevZ !== undefined ? THREE.MathUtils.lerp(cit.prevZ, cit.z, safeAlpha) : cit.z;
+      const rawYaw = cit.yaw ?? 0;
+      const interpYaw = cit.prevYaw !== undefined ? lerpAngle(cit.prevYaw, rawYaw, safeAlpha) : rawYaw;
+
+      const [wx, wz] = tileToWorld(interpTx, interpTz);
       const coords = worldToTile(wx, wz);
       const tile = coords ? tiles[coords[1] * GRID_SIZE + coords[0]] : null;
       const groundY = (tile ? getTilePadElevation(tile) : 0.06) + (tile && tile.road !== 'none' ? 0.052 : 0.01);
@@ -759,104 +997,153 @@ export function createTrafficAndCitizenSystem(
       const seed = cit.appearanceSeed ?? hashStr(cit.id);
       const shirtHex = cit.behaviorState === 'Protesting' || cit.state === 'protesting' ? 0xef4444 : cit.shirtColor;
       const targetHeightU = getCitizenHeightWorld(cit.age, seed);
-      const heightScale = targetHeightU / 0.475;
+      const baseVariantH = cit.age >= 64 ? 0.456 : cit.age <= 17 ? 0.38 : 0.475;
+      const heightScale = targetHeightU / baseVariantH;
       const spd = cit.currentSpeed ?? 0;
 
-      if (camDist <= detailDistance && nearIdx < maxDetailedCitizens) {
-        const rig = humanPool[nearIdx++];
-        rig.group.visible = true;
-        const rawAnim: CitizenAnimState = cit.animState ?? 'Idle';
-        let desiredAnim: CitizenAnimState = rawAnim;
-        if (
-          rawAnim !== 'Sit' &&
-          rawAnim !== 'Talk' &&
-          rawAnim !== 'Work' &&
-          rawAnim !== 'Shop' &&
-          (cit.movementState === 'stopped' || cit.movementState === 'waiting' || spd < 0.015)
-        ) {
-          desiredAnim = cit.movementState === 'waiting' ? 'Wait' : 'Idle';
-        }
+      const rawAnim: CitizenAnimState = cit.animState ?? 'Idle';
+      let desiredAnim: CitizenAnimState = rawAnim;
+      if (
+        rawAnim !== 'Sit' &&
+        rawAnim !== 'StandUp' &&
+        rawAnim !== 'Talk' &&
+        rawAnim !== 'Work' &&
+        rawAnim !== 'Shop' &&
+        (cit.movementState === 'stopped' || cit.movementState === 'waiting' || spd < 0.015)
+      ) {
+        desiredAnim = cit.movementState === 'waiting' ? 'Wait' : 'Idle';
+      }
 
-        const sitElevation = desiredAnim === 'Sit' ? 0.082 : 0;
-        rig.group.position.set(wx, groundY + sitElevation, wz);
-        rig.group.rotation.y = desiredAnim === 'Sit' ? (cit.sittingYaw ?? cit.yaw ?? 0) : (cit.yaw ?? 0);
-        rig.group.scale.setScalar(heightScale);
+      const sitElevation = desiredAnim === 'Sit' ? 0.072 : desiredAnim === 'StandUp' ? 0.036 : 0;
+      const renderYaw = desiredAnim === 'Sit' ? (cit.sittingYaw ?? interpYaw) : interpYaw;
+      const isLocomoting =
+        desiredAnim === 'Run' ||
+        desiredAnim === 'WalkFast' ||
+        desiredAnim === 'Walk' ||
+        desiredAnim === 'WalkSlow';
+      const walkRefTileSpeed = metersToTile(1.3);
+      const speedRatio = isLocomoting ? Math.max(0.45, Math.min(2.1, spd / walkRefTileSpeed)) : 1.0;
 
-        if (rig.activeState !== desiredAnim) {
-          const prevAction = rig.actions[rig.activeState];
-          const nextAction = rig.actions[desiredAnim];
-          if (nextAction) {
-            nextAction.reset().fadeIn(0.18).play();
-            if (prevAction && prevAction !== nextAction) {
-              prevAction.fadeOut(0.18);
-            }
-            rig.activeState = desiredAnim;
+      const variantKey: CharacterVariantKey = cit.age >= 64 ? 'elder' : cit.age <= 17 ? 'youth' : 'adult';
+      const glbTpl = glbCharTemplates[variantKey];
+      const totalDetailedUsed =
+        nearProcIdx + usedGlbChar.adult + usedGlbChar.elder + usedGlbChar.youth;
+
+      if (camDist <= detailDistance && totalDetailedUsed < maxDetailedCitizens) {
+        if (glbTpl) {
+          const pool = glbCharPools[variantKey];
+          const idx = usedGlbChar[variantKey]++;
+          if (!pool[idx]) {
+            pool[idx] = createGlbCharacterRig(variantKey, glbTpl);
           }
+          const grig = pool[idx];
+          grig.group.visible = true;
+          grig.group.position.set(wx, groundY + sitElevation, wz);
+          grig.group.rotation.y = renderYaw;
+          grig.group.scale.setScalar(heightScale);
+
+          if (grig.activeState !== desiredAnim) {
+            const prevAction = grig.actions[grig.activeState];
+            const nextAction = grig.actions[desiredAnim] ?? grig.actions.Idle;
+            if (nextAction) {
+              nextAction.reset().fadeIn(0.16).play();
+              if (prevAction && prevAction !== nextAction) {
+                prevAction.fadeOut(0.16);
+              }
+              grig.activeState = desiredAnim;
+            }
+          }
+
+          if (!simPaused) {
+            grig.mixer.update(dt * speedRatio);
+          }
+
+          grig.shirtMat?.color.setHex(shirtHex);
+          grig.pantsMat?.color.setHex(PANTS_TONES[Math.abs(seed) % PANTS_TONES.length]);
+          grig.skinMat?.color.setHex(SKIN_TONES[Math.abs(seed >> 3) % SKIN_TONES.length]);
+          if (variantKey !== 'elder') {
+            grig.hairMat?.color.setHex(HAIR_TONES[Math.abs(seed >> 6) % HAIR_TONES.length]);
+          }
+        } else {
+          const rig = humanPool[nearProcIdx++];
+          rig.group.visible = true;
+          rig.group.position.set(wx, groundY + sitElevation, wz);
+          rig.group.rotation.y = renderYaw;
+          rig.group.scale.setScalar(targetHeightU / 0.475);
+
+          if (rig.activeState !== desiredAnim) {
+            const prevAction = rig.actions[rig.activeState];
+            const nextAction = rig.actions[desiredAnim];
+            if (nextAction) {
+              nextAction.reset().fadeIn(0.18).play();
+              if (prevAction && prevAction !== nextAction) {
+                prevAction.fadeOut(0.18);
+              }
+              rig.activeState = desiredAnim;
+            }
+          }
+
+          if (!simPaused) {
+            rig.mixer.update(dt * speedRatio);
+          }
+
+          const hairVariant = Math.abs(seed) % 4;
+          rig.hairMesh.visible = hairVariant !== 3;
+          rig.bunMesh.visible = hairVariant === 1;
+          const hasHat = hairVariant === 2 || hairVariant === 3;
+          rig.hatBrimMesh.visible = hasHat;
+          rig.hatCrownMesh.visible = hasHat;
+          rig.backpackMesh.visible = cit.age <= 22 || (Math.abs(seed >> 4) % 5 === 0);
+
+          (rig.torsoMesh.material as THREE.MeshStandardMaterial).color.setHex(shirtHex);
+          (rig.leftArmMesh.material as THREE.MeshStandardMaterial).color.setHex(shirtHex);
+          (rig.rightArmMesh.material as THREE.MeshStandardMaterial).color.setHex(shirtHex);
+          (rig.leftLegMesh.material as THREE.MeshStandardMaterial).color.setHex(
+            PANTS_TONES[Math.abs(seed) % PANTS_TONES.length],
+          );
+          (rig.headMesh.material as THREE.MeshStandardMaterial).color.setHex(
+            SKIN_TONES[Math.abs(seed >> 3) % SKIN_TONES.length],
+          );
+          (rig.hairMesh.material as THREE.MeshStandardMaterial).color.setHex(
+            HAIR_TONES[Math.abs(seed >> 6) % HAIR_TONES.length],
+          );
+          rig.hatMat.color.setHex(HAT_TONES[Math.abs(seed >> 9) % HAT_TONES.length]);
+          rig.backpackMat.color.setHex(BACKPACK_TONES[Math.abs(seed >> 11) % BACKPACK_TONES.length]);
         }
-
-        // Couple gait playback rate strictly to physical speed (eliminates foot sliding!)
-        const isLocomoting =
-          desiredAnim === 'Run' ||
-          desiredAnim === 'WalkFast' ||
-          desiredAnim === 'Walk' ||
-          desiredAnim === 'WalkSlow';
-        const speedRatio = isLocomoting ? Math.max(0.35, Math.min(2.2, spd / 0.16)) : 1.0;
-
-        if (!simPaused) {
-          rig.mixer.update(dt * speedRatio);
-        }
-
-        // Persistent appearance variety (hairstyle, hat, backpack, skin/pants palette)
-        const hairVariant = Math.abs(seed) % 4;
-        rig.hairMesh.visible = hairVariant !== 3;
-        rig.bunMesh.visible = hairVariant === 1;
-        const hasHat = hairVariant === 2 || hairVariant === 3;
-        rig.hatBrimMesh.visible = hasHat;
-        rig.hatCrownMesh.visible = hasHat;
-        rig.backpackMesh.visible = cit.age <= 22 || (Math.abs(seed >> 4) % 5 === 0);
-
-        (rig.torsoMesh.material as THREE.MeshStandardMaterial).color.setHex(shirtHex);
-        (rig.leftArmMesh.material as THREE.MeshStandardMaterial).color.setHex(shirtHex);
-        (rig.rightArmMesh.material as THREE.MeshStandardMaterial).color.setHex(shirtHex);
-        (rig.leftLegMesh.material as THREE.MeshStandardMaterial).color.setHex(
-          PANTS_TONES[Math.abs(seed) % PANTS_TONES.length],
-        );
-        (rig.headMesh.material as THREE.MeshStandardMaterial).color.setHex(
-          SKIN_TONES[Math.abs(seed >> 3) % SKIN_TONES.length],
-        );
-        (rig.hairMesh.material as THREE.MeshStandardMaterial).color.setHex(
-          HAIR_TONES[Math.abs(seed >> 6) % HAIR_TONES.length],
-        );
-        rig.hatMat.color.setHex(HAT_TONES[Math.abs(seed >> 9) % HAT_TONES.length]);
-        rig.backpackMat.color.setHex(BACKPACK_TONES[Math.abs(seed >> 11) % BACKPACK_TONES.length]);
       } else if (farIdx < maxFarCitizens) {
         const isMoving =
           (cit.movementState === 'walking' || cit.movementState === 'jogging') && spd >= 0.015;
         const bob = !simPaused && isMoving ? Math.abs(Math.sin(animTime * 6 + i)) * 0.016 : 0;
-        const sitElevation = cit.animState === 'Sit' ? 0.075 : 0;
+        const farScale = targetHeightU / 0.475;
 
-        _dummy.position.set(wx, groundY + sitElevation + (0.085 + bob) * heightScale, wz);
-        _dummy.rotation.set(0, cit.yaw ?? 0, 0);
-        _dummy.scale.setScalar(heightScale);
+        _dummy.position.set(wx, groundY + sitElevation + (0.085 + bob) * farScale, wz);
+        _dummy.rotation.set(0, renderYaw, 0);
+        _dummy.scale.setScalar(farScale);
         _dummy.updateMatrix();
         farLegsInst.setMatrixAt(farIdx, _dummy.matrix);
 
-        _dummy.position.set(wx, groundY + sitElevation + (0.265 + bob) * heightScale, wz);
+        _dummy.position.set(wx, groundY + sitElevation + (0.265 + bob) * farScale, wz);
         _dummy.updateMatrix();
         farTorsoInst.setMatrixAt(farIdx, _dummy.matrix);
         _color.setHex(shirtHex);
         farTorsoInst.setColorAt(farIdx, _color);
 
-        _dummy.position.set(wx, groundY + sitElevation + (0.415 + bob) * heightScale, wz);
+        _dummy.position.set(wx, groundY + sitElevation + (0.415 + bob) * farScale, wz);
         _dummy.updateMatrix();
         farHeadInst.setMatrixAt(farIdx, _dummy.matrix);
         farIdx++;
       }
     }
 
-    for (let k = nearIdx; k < maxDetailedCitizens; k++) {
+    for (let k = nearProcIdx; k < maxDetailedCitizens; k++) {
       humanPool[k].group.visible = false;
     }
+    (['adult', 'elder', 'youth'] as CharacterVariantKey[]).forEach((vk) => {
+      const pool = glbCharPools[vk];
+      for (let k = usedGlbChar[vk]; k < pool.length; k++) {
+        pool[k].group.visible = false;
+      }
+    });
 
     farLegsInst.count = farIdx;
     farTorsoInst.count = farIdx;
@@ -889,6 +1176,7 @@ export function createTrafficAndCitizenSystem(
     pickVehicleAt,
     getVehicleById,
     dispose: () => {
+      systemDisposed = true;
       [
         bodyInst,
         cabInst,
@@ -905,6 +1193,21 @@ export function createTrafficAndCitizenSystem(
         scene.remove(inst);
       });
       scene.remove(detailedGroup);
+      scene.remove(glbCharGroup);
+      scene.remove(glbVehGroup);
+
+      (['adult', 'elder', 'youth'] as CharacterVariantKey[]).forEach((vk) => {
+        glbCharPools[vk].forEach((grig) => {
+          grig.mixer.stopAllAction();
+          grig.clonedMaterials.forEach((m) => m.dispose());
+        });
+      });
+      (['hatch', 'sedan', 'bus', 'truck'] as const).forEach((vk) => {
+        glbVehPools[vk].forEach((vr) => {
+          vr.clonedMaterials.forEach((m) => m.dispose());
+        });
+      });
+
       humanPool.forEach((rig) => {
         rig.mixer.stopAllAction();
         (rig.torsoMesh.material as THREE.Material).dispose();

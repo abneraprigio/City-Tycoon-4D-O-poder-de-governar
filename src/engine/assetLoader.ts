@@ -27,11 +27,35 @@ export interface LocalAssetManifest {
  * assets that exist locally (zero 404s; procedural PBR models serve as active fallback).
  */
 export const LOCAL_ASSET_MANIFEST: LocalAssetManifest = {
-  buildings: {},
-  vehicles: {},
-  characters: {},
-  vegetation: {},
-  urban: {},
+  buildings: {
+    casa_popular: '/assets/models/buildings/casa_popular.glb',
+    casa_media: '/assets/models/buildings/casa_media.glb',
+    condominio: '/assets/models/buildings/condominio.glb',
+    padaria: '/assets/models/buildings/padaria.glb',
+    mercado: '/assets/models/buildings/mercado.glb',
+    escola: '/assets/models/buildings/escola.glb',
+    prefeitura: '/assets/models/buildings/prefeitura.glb',
+    praca: '/assets/models/buildings/praca.glb',
+  },
+  vehicles: {
+    hatch: '/assets/models/vehicles/hatchback.glb',
+    sedan: '/assets/models/vehicles/sedan.glb',
+    bus: '/assets/models/vehicles/city_bus.glb',
+    truck: '/assets/models/vehicles/cargo_truck.glb',
+  },
+  characters: {
+    adult: '/assets/models/characters/citizen_adult_rigged.glb',
+    elder: '/assets/models/characters/citizen_elder_rigged.glb',
+    youth: '/assets/models/characters/citizen_youth_rigged.glb',
+  },
+  vegetation: {
+    ipe: '/assets/models/vegetation/ipe_tree.glb',
+    palm: '/assets/models/vegetation/palm_tree.glb',
+  },
+  urban: {
+    bench: '/assets/models/urban/park_bench.glb',
+    lamp: '/assets/models/urban/street_lamp.glb',
+  },
   environmentHdr: null,
 };
 
@@ -42,19 +66,87 @@ export const LOCAL_ASSET_MANIFEST: LocalAssetManifest = {
 export const EXTERNAL_ASSET_RECOMMENDATIONS = {
   environmentHdr: '/assets/hdri/sunlit_suburb_1k.hdr',
   characters: {
-    adultRigged: '/assets/characters/citizen_adult_rigged.glb',
-    childRigged: '/assets/characters/citizen_child_rigged.glb',
+    adultRigged: '/assets/models/characters/citizen_adult_rigged.glb',
+    elderRigged: '/assets/models/characters/citizen_elder_rigged.glb',
+    youthRigged: '/assets/models/characters/citizen_youth_rigged.glb',
   },
   vehicles: {
-    hatch: '/assets/vehicles/hatchback.glb',
-    sedan: '/assets/vehicles/sedan.glb',
-    bus: '/assets/vehicles/city_bus.glb',
+    hatch: '/assets/models/vehicles/hatchback.glb',
+    sedan: '/assets/models/vehicles/sedan.glb',
+    bus: '/assets/models/vehicles/city_bus.glb',
+    truck: '/assets/models/vehicles/cargo_truck.glb',
   },
 } as const;
 
 export interface LoadedGltfAsset {
   scene: THREE.Group;
   animations: THREE.AnimationClip[];
+}
+
+export interface AssetNormalizeOptions {
+  maxWidth?: number;
+  maxHeight?: number;
+  maxDepth?: number;
+  targetHeight?: number;
+  groundY?: number;
+}
+
+/**
+ * Normalizes a loaded GLTF scene so its base sits flush at groundY and its footprint fits metric bounds.
+ */
+export function normalizeLoadedAsset(
+  root: THREE.Object3D,
+  opts: AssetNormalizeOptions = {},
+): THREE.Object3D {
+  root.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(root);
+  if (box.isEmpty()) return root;
+
+  const size = new THREE.Vector3();
+  const center = new THREE.Vector3();
+  box.getSize(size);
+  box.getCenter(center);
+
+  let scale = 1;
+  if (opts.targetHeight && size.y > 0.0001) {
+    scale = opts.targetHeight / size.y;
+  } else {
+    const factors: number[] = [];
+    if (opts.maxWidth && size.x > opts.maxWidth) factors.push(opts.maxWidth / size.x);
+    if (opts.maxHeight && size.y > opts.maxHeight) factors.push(opts.maxHeight / size.y);
+    if (opts.maxDepth && size.z > opts.maxDepth) factors.push(opts.maxDepth / size.z);
+    if (factors.length > 0) scale = Math.min(...factors);
+  }
+
+  if (Math.abs(scale - 1) > 0.001) {
+    root.scale.multiplyScalar(scale);
+    root.updateMatrixWorld(true);
+    box.setFromObject(root);
+    box.getCenter(center);
+  }
+
+  const groundY = opts.groundY ?? 0;
+  root.position.x -= center.x;
+  root.position.z -= center.z;
+  root.position.y += groundY - box.min.y;
+  return root;
+}
+
+/**
+ * Safely disposes cloned geometries/materials in detached scene subtrees.
+ */
+export function disposeObject3D(root: THREE.Object3D, disposeGeometries = false): void {
+  root.traverse((obj) => {
+    if ((obj as THREE.Mesh).isMesh) {
+      const mesh = obj as THREE.Mesh;
+      if (disposeGeometries) mesh.geometry?.dispose();
+      if (Array.isArray(mesh.material)) {
+        mesh.material.forEach((m) => m?.dispose());
+      } else {
+        mesh.material?.dispose();
+      }
+    }
+  });
 }
 
 /**

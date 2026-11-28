@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
@@ -33,7 +33,7 @@ const CATEGORIES: { id: BuildingCategory; label: string }[] = [
 ];
 
 export const BottomBuildDock: React.FC = () => {
-  const [expanded, setExpanded] = useState(true);
+  const [expanded, setExpanded] = useState(false);
   const [category, setCategory] = useState<BuildingCategory>('residential');
 
   const zenMode = useGameStore((s) => s.zenMode);
@@ -50,6 +50,14 @@ export const BottomBuildDock: React.FC = () => {
   const setActiveTool = useGameStore((s) => s.setActiveTool);
   const rotateBuildPreview = useGameStore((s) => s.rotateBuildPreview);
   const undoLastBuild = useGameStore((s) => s.undoLastBuild);
+
+  const prevToolRef = useRef(activeTool);
+  useEffect(() => {
+    if (activeTool === 'build' && prevToolRef.current !== 'build') {
+      setExpanded(true);
+    }
+    prevToolRef.current = activeTool;
+  }, [activeTool]);
 
   const thumbnails = useMemo(() => getBuildingThumbnails(), []);
 

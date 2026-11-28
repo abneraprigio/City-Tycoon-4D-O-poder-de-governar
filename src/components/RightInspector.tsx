@@ -339,6 +339,24 @@ export const RightInspector: React.FC = () => {
                     <span>No interior de edifício</span>
                   </div>
                 )}
+                {citizen.unmetDemandCategory && (
+                  <div className="flex justify-between text-[11px] text-[#B43B3B] font-semibold">
+                    <span>Demanda sem cobertura:</span>
+                    <span>
+                      {citizen.unmetDemandCategory === 'health'
+                        ? 'Saúde / Posto Médico'
+                        : citizen.unmetDemandCategory === 'education'
+                        ? 'Escola / Ensino'
+                        : citizen.unmetDemandCategory === 'food'
+                        ? 'Alimentação / Comércio'
+                        : citizen.unmetDemandCategory === 'work'
+                        ? 'Vaga de Emprego'
+                        : citizen.unmetDemandCategory === 'housing'
+                        ? 'Moradia'
+                        : 'Praça ou Parque'}
+                    </span>
+                  </div>
+                )}
               </div>
 
               <div className="space-y-2 bg-[#E6E2D6] border border-[#CBC5B5] rounded p-2.5">

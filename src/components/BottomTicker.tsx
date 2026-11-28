@@ -10,6 +10,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
+import { BUILDING_CATALOG } from '../types/game';
 import { useGameStore } from '../store/useGameStore';
 import { CityMinimap } from './CityMinimap';
 
@@ -43,12 +44,26 @@ export const BottomTicker: React.FC = () => {
   const conflictCount = tiles.filter((t) => t.conflict !== null).length;
 
   const demands: string[] = [];
+  const unmet = indicators.unmetNeeds;
+  if (unmet) {
+    if (unmet.health > 0) demands.push(`Falta Saúde (${unmet.health})`);
+    if (unmet.education > 0) demands.push(`Falta Escola (${unmet.education})`);
+    if (unmet.food > 0) demands.push(`Falta Alimentação (${unmet.food})`);
+    if (unmet.leisure > 0) demands.push(`Falta Lazer (${unmet.leisure})`);
+    if (unmet.housing > 0) demands.push(`Sem Moradia (${unmet.housing})`);
+    if (unmet.work > 0) demands.push(`Sem Emprego (${unmet.work})`);
+  }
   if (indicators.housingDeficit > 10) demands.push(`Déficit de ${indicators.housingDeficit} moradias`);
   if (indicators.unemploymentRate > 12) demands.push(`Desemprego em ${indicators.unemploymentRate}%`);
   if (indicators.safety < 50) demands.push('Reforçar segurança');
   if (indicators.health < 50) demands.push('Ampliar saúde');
   if (conflictCount > 0) demands.push(`${conflictCount} conflito(s) fundiário(s)`);
   if (impeachment.active) demands.push(`Impeachment: Etapa ${impeachment.stage}/4`);
+
+  const buildDisplayName =
+    selectedBuildType && BUILDING_CATALOG[selectedBuildType]
+      ? BUILDING_CATALOG[selectedBuildType].name
+      : selectedBuildType;
 
   return (
     <>
@@ -80,7 +95,7 @@ export const BottomTicker: React.FC = () => {
             Ferramenta:{' '}
             <strong className="text-[#496B57]">
               {activeTool === 'build'
-                ? `Construir (${selectedBuildType})`
+                ? `Construir (${buildDisplayName})`
                 : activeTool === 'move'
                 ? 'Mover Construção'
                 : activeTool === 'demolish'

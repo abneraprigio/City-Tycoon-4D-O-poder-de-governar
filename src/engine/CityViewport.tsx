@@ -20,6 +20,7 @@ import {
   LOCAL_ASSET_MANIFEST,
   detectGraphicsCapabilities,
   getQualityProfile,
+  normalizeLoadedAsset,
 } from './assetLoader';
 import { createProceduralTextures } from './proceduralTextures';
 import {
@@ -300,7 +301,7 @@ export const CityViewport: React.FC = () => {
     const initialState = useGameStore.getState();
     const terrainRig = createContinuousTerrain(scene, textures, initialState.tiles);
     const envRig = createNaturalEnvironment(scene, textures, profile, isSoftwareGl, initialState.tiles);
-    const trafficAndCitizens = createTrafficAndCitizenSystem(scene, isSoftwareGl);
+    const trafficAndCitizens = createTrafficAndCitizenSystem(scene, isSoftwareGl, assetManager);
 
     const roadGroup = new THREE.Group();
     scene.add(roadGroup);
@@ -657,12 +658,28 @@ export const CityViewport: React.FC = () => {
           });
           buildingsGroup.add(bGroup);
 
-          // Optional registered local GLTF override (never fires 404 if manifest entry is absent)
+          // Optional registered local GLTF override for operational buildings (construction uses procedural scaffolding)
           const gltfUrl = LOCAL_ASSET_MANIFEST.buildings[b.type];
-          if (assetManager.hasRegisteredAsset(gltfUrl)) {
+          const isOperational = !b.constructionStage || b.constructionStage === 'operational';
+          if (isOperational && assetManager.hasRegisteredAsset(gltfUrl)) {
             void assetManager.loadGltf(`bldg_${b.type}`, gltfUrl).then((loaded) => {
               if (!loaded || disposed || currentSerial !== gridSyncSerial) return;
               buildingsGroup.remove(bGroup);
+              normalizeLoadedAsset(loaded.scene, {
+                maxWidth: 1.88,
+                maxDepth: 1.88,
+                groundY: 0,
+              });
+              if (b.level > 1) {
+                loaded.scene.scale.y *= 1 + (b.level - 1) * 0.14;
+              }
+              loaded.scene.traverse((child) => {
+                if ((child as THREE.Mesh).isMesh) {
+                  const m = child as THREE.Mesh;
+                  m.castShadow = profile.shadowsEnabled;
+                  m.receiveShadow = profile.shadowsEnabled;
+                }
+              });
               loaded.scene.position.set(wx, padY, wz);
               loaded.scene.rotation.y = b.rotation * (Math.PI / 2);
               buildingsGroup.add(loaded.scene);
@@ -975,6 +992,7 @@ export const CityViewport: React.FC = () => {
         updated.timeConfig.pedestrianDensity,
         controls.target,
         profile.citizenDetailDistance,
+        simPaused ? 1 : updated.simAlpha,
       );
 
       // Update optional procedural ambient audio
@@ -1018,8 +1036,11 @@ export const CityViewport: React.FC = () => {
 
       if (updated.selectedCitizenId) {
         const cit = updated.citizens.find((c) => c.id === updated.selectedCitizenId);
-        if (cit) {
-          const [wx, wz] = tileToWorld(cit.x, cit.z);
+        if (cit && Number.isFinite(cit.x) && Number.isFinite(cit.z)) {
+          const a = simPaused ? 1 : updated.simAlpha;
+          const cx = cit.prevX !== undefined ? THREE.MathUtils.lerp(cit.prevX, cit.x, a) : cit.x;
+          const cz = cit.prevZ !== undefined ? THREE.MathUtils.lerp(cit.prevZ, cit.z, a) : cit.z;
+          const [wx, wz] = tileToWorld(cx, cz);
           const cy = groundHeightAt(wx, wz, updated.tiles) + 0.05;
           citizenRing.position.set(wx, cy, wz);
           citizenRing.visible = !cit.insideBuildingId;
@@ -1286,15 +1307,18 @@ export const CityViewport: React.FC = () => {
       // Follow Mode (Citizen or Vehicle) vs Goal Transition
       if (updated.followedCitizenId) {
         const cit = updated.citizens.find((c) => c.id === updated.followedCitizenId);
-        if (cit) {
-          const [wx, wz] = tileToWorld(cit.x, cit.z);
+        if (cit && Number.isFinite(cit.x) && Number.isFinite(cit.z)) {
+          const a = simPaused ? 1 : updated.simAlpha;
+          const cx = cit.prevX !== undefined ? THREE.MathUtils.lerp(cit.prevX, cit.x, a) : cit.x;
+          const cz = cit.prevZ !== undefined ? THREE.MathUtils.lerp(cit.prevZ, cit.z, a) : cit.z;
+          const [wx, wz] = tileToWorld(cx, cz);
           const gy = groundHeightAt(wx, wz, updated.tiles);
-          controls.target.x = THREE.MathUtils.damp(controls.target.x, wx, 6, dt);
-          controls.target.y = THREE.MathUtils.damp(controls.target.y, gy + 0.3, 6, dt);
-          controls.target.z = THREE.MathUtils.damp(controls.target.z, wz, 6, dt);
-          camera.position.x = THREE.MathUtils.damp(camera.position.x, wx + 6.5, 4, dt);
-          camera.position.y = THREE.MathUtils.damp(camera.position.y, gy + 7.2, 4, dt);
-          camera.position.z = THREE.MathUtils.damp(camera.position.z, wz + 6.5, 4, dt);
+          controls.target.x = THREE.MathUtils.damp(controls.target.x, wx, 8, dt);
+          controls.target.y = THREE.MathUtils.damp(controls.target.y, gy + 0.3, 8, dt);
+          controls.target.z = THREE.MathUtils.damp(controls.target.z, wz, 8, dt);
+          camera.position.x = THREE.MathUtils.damp(camera.position.x, wx + 6.5, 5, dt);
+          camera.position.y = THREE.MathUtils.damp(camera.position.y, gy + 7.2, 5, dt);
+          camera.position.z = THREE.MathUtils.damp(camera.position.z, wz + 6.5, 5, dt);
         }
       } else if (updated.followedVehicleId) {
         const veh = trafficAndCitizens.getVehicleById(updated.followedVehicleId);

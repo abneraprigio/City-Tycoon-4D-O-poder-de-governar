@@ -227,22 +227,25 @@ export function createInitialTiles(): TileData[] {
     t.building.zone = t.zone;
   };
 
-  // Starter City Hall & Essential Infrastructure
+  // Starter City Hall, Services & Neighborhood Green Spaces (Pilot Neighborhood)
   placeStarter(10, 10, 'prefeitura', 'public', 'Prefeitura Municipal', 'init_pref');
   placeStarter(8, 9, 'rede_energia', 'public', 'Autarquia de Energia', 'init_pow');
   placeStarter(8, 13, 'saneamento', 'public', 'Saneamento Municipal', 'init_wat');
+  placeStarter(10, 12, 'escola', 'public', 'Prefeitura Municipal', 'init_esc');
   placeStarter(12, 12, 'praca', 'public', 'Prefeitura Municipal', 'init_praca');
+  placeStarter(13, 12, 'parque', 'public', 'Prefeitura Municipal', 'init_parque');
 
-  // Starter Housing (capacity: 5*32 + 48 = 208 for 150 initial citizens)
+  // 6 Varied Starter Residences (2 casa_popular, 2 casa_media, 2 condominio -> capacity 400 >= 150 pop)
   placeStarter(10, 8, 'casa_popular', 'private', 'Família Ferreira', 'init_h1');
   placeStarter(12, 8, 'casa_popular', 'private', 'Família Souza', 'init_h2');
-  placeStarter(13, 8, 'casa_popular', 'private', 'Família Lima', 'init_h3');
-  placeStarter(10, 14, 'casa_popular', 'private', 'Família Rocha', 'init_h4');
-  placeStarter(12, 14, 'casa_popular', 'private', 'Família Costa', 'init_h5');
-  placeStarter(13, 10, 'casa_media', 'private', 'Família Oliveira', 'init_h6');
+  placeStarter(13, 8, 'casa_media', 'private', 'Família Lima', 'init_h3');
+  placeStarter(10, 14, 'casa_media', 'private', 'Família Rocha', 'init_h4');
+  placeStarter(12, 14, 'condominio', 'private', 'Condomínio Aurora', 'init_h5');
+  placeStarter(13, 14, 'condominio', 'private', 'Condomínio Ipê', 'init_h6');
 
-  // Starter Commerce & Light Industry (oriented toward street, industry at sector edge)
+  // Neighborhood Commerce & Light Edge Industry
   placeStarter(12, 10, 'padaria', 'private', 'Panificadora Aurora', 'init_c1');
+  placeStarter(13, 10, 'mercado', 'private', 'Mercado Municipal', 'init_c2');
   placeStarter(14, 14, 'fabrica_pequena', 'private', 'Metalúrgica Vale Verde', 'init_i1');
 
   return tiles;
@@ -251,16 +254,26 @@ export function createInitialTiles(): TileData[] {
 export function createInitialCitizens(tiles: TileData[]): CitizenAgent[] {
   const homes = tiles.filter((t) => t.building && BUILDING_CATALOG[t.building.type].housingCapacity > 0);
   const workplaces = tiles.filter((t) => t.building && BUILDING_CATALOG[t.building.type].jobsProvided > 0);
+  const communityAnchors = tiles.filter(
+    (t) =>
+      t.building &&
+      ['praca', 'parque', 'padaria', 'mercado', 'escola', 'prefeitura'].includes(t.building.type),
+  );
 
+  // Spawn 24 visible living-world NPCs distributed naturally across homes and neighborhood sidewalks
   const agents: CitizenAgent[] = [];
-  for (let i = 0; i < 36; i++) {
+  for (let i = 0; i < 24; i++) {
     const home = homes[i % homes.length];
     const homeKey = `${home.x},${home.z}`;
-    const hasJob = i < 30 && workplaces.length > 0;
+    const hasJob = i < 19 && workplaces.length > 0;
     const work = hasJob ? workplaces[i % workplaces.length] : null;
-    const access = computeBuildingAccess(tiles, home);
-    const roadDirX = access.adjacentRoadTile ? access.adjacentRoadTile.x - home.x : 0;
-    const roadDirZ = access.adjacentRoadTile ? access.adjacentRoadTile.z - home.z : 1;
+    // Spread initial positions cleanly between residential frontages and plaza/service sidewalks
+    const anchor = i % 3 === 0 && communityAnchors.length > 0
+      ? communityAnchors[i % communityAnchors.length]
+      : home;
+    const access = computeBuildingAccess(tiles, anchor);
+    const roadDirX = access.adjacentRoadTile ? access.adjacentRoadTile.x - anchor.x : 0;
+    const roadDirZ = access.adjacentRoadTile ? access.adjacentRoadTile.z - anchor.z : 1;
     // Tangent parallel to the sidewalk curb so jitter never pushes into fences or asphalt
     const tanX = -roadDirZ;
     const tanZ = roadDirX;
@@ -318,21 +331,29 @@ export function createInitialEconomy(): EconomyState {
 export function createInitialIndicators(): CityIndicators {
   return {
     population: 150,
-    jobsTotal: 145,
-    employed: 88,
+    jobsTotal: 201,
+    employed: 138,
     unemploymentRate: 5.4,
-    housingCapacity: 208,
+    housingCapacity: 400,
     housingDeficit: 0,
-    popularity: 70,
-    safety: 68,
-    health: 64,
-    education: 58,
-    housingIndex: 78,
-    mobility: 72,
-    qualityOfLife: 69,
-    pollution: 9,
-    economicDevelopment: 42,
-    inequality: 28,
+    popularity: 72,
+    safety: 70,
+    health: 66,
+    education: 72,
+    housingIndex: 82,
+    mobility: 76,
+    qualityOfLife: 73,
+    pollution: 8,
+    economicDevelopment: 46,
+    inequality: 26,
+    unmetNeeds: {
+      health: 0,
+      education: 0,
+      food: 0,
+      work: 0,
+      housing: 0,
+      leisure: 0,
+    },
   };
 }
 
