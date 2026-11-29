@@ -132,10 +132,202 @@ export function normalizeLoadedAsset(
   return root;
 }
 
+export interface GpuResourceTrackerStats {
+  activeGeometries: number;
+  activeMaterials: number;
+  activeTextures: number;
+  totalRetains: number;
+  totalReleases: number;
+  totalDisposes: number;
+}
+
+type TrackedResourceKind = 'geometry' | 'material' | 'texture';
+
+interface TrackedResourceEntry {
+  kind: TrackedResourceKind;
+  count: number;
+  dispose: () => void;
+}
+
+const TEXTURE_SLOTS = [
+  'map',
+  'normalMap',
+  'roughnessMap',
+  'metalnessMap',
+  'emissiveMap',
+  'aoMap',
+  'bumpMap',
+  'alphaMap',
+  'lightMap',
+  'envMap',
+] as const;
+
+function collectMaterialTextures(material: THREE.Material): THREE.Texture[] {
+  const textures: THREE.Texture[] = [];
+  const rec = material as unknown as Record<string, unknown>;
+  for (const key of TEXTURE_SLOTS) {
+    const val = rec[key];
+    if (val && typeof (val as THREE.Texture).dispose === 'function') {
+      textures.push(val as THREE.Texture);
+    }
+  }
+  return textures;
+}
+
 /**
- * Safely disposes cloned geometries/materials in detached scene subtrees.
+ * Explicit GPU resource ownership & reference counter.
+ * Shared prototype geometries, materials, and textures are retained per active instance
+ * and disposed ONLY when their reference count reaches zero.
  */
-export function disposeObject3D(root: THREE.Object3D, disposeGeometries = false): void {
+export class GpuResourceTracker {
+  private readonly entries = new Map<object, TrackedResourceEntry>();
+  private readonly trackedRoots = new WeakSet<THREE.Object3D>();
+  private totalRetains = 0;
+  private totalReleases = 0;
+  private totalDisposes = 0;
+
+  retainResource(
+    resource: { dispose?: () => void } | null | undefined,
+    kind: TrackedResourceKind,
+  ): void {
+    if (!resource || typeof resource.dispose !== 'function') return;
+    const existing = this.entries.get(resource);
+    if (existing) {
+      existing.count += 1;
+    } else {
+      this.entries.set(resource, {
+        kind,
+        count: 1,
+        dispose: () => resource.dispose?.(),
+      });
+    }
+    this.totalRetains += 1;
+  }
+
+  releaseResource(resource: object | null | undefined): boolean {
+    if (!resource) return false;
+    const existing = this.entries.get(resource);
+    if (!existing) return false;
+    existing.count -= 1;
+    this.totalReleases += 1;
+    if (existing.count <= 0) {
+      this.entries.delete(resource);
+      existing.dispose();
+      this.totalDisposes += 1;
+      return true;
+    }
+    return false;
+  }
+
+  retainMaterial(material: THREE.Material | null | undefined): void {
+    if (!material) return;
+    this.retainResource(material, 'material');
+    for (const tex of collectMaterialTextures(material)) {
+      this.retainResource(tex, 'texture');
+    }
+  }
+
+  releaseMaterial(material: THREE.Material | null | undefined): void {
+    if (!material) return;
+    for (const tex of collectMaterialTextures(material)) {
+      this.releaseResource(tex);
+    }
+    this.releaseResource(material);
+  }
+
+  retainObject3D(root: THREE.Object3D): void {
+    if (!root || this.trackedRoots.has(root)) return;
+    this.trackedRoots.add(root);
+    root.traverse((obj) => {
+      const mesh = obj as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      if (mesh.geometry) {
+        this.retainResource(mesh.geometry, 'geometry');
+      }
+      if (Array.isArray(mesh.material)) {
+        mesh.material.forEach((m) => this.retainMaterial(m));
+      } else if (mesh.material) {
+        this.retainMaterial(mesh.material);
+      }
+    });
+  }
+
+  releaseObject3D(root: THREE.Object3D): void {
+    if (!root) return;
+    const wasTracked = this.trackedRoots.has(root);
+    if (wasTracked) {
+      this.trackedRoots.delete(root);
+    }
+    root.traverse((obj) => {
+      const mesh = obj as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      if (wasTracked) {
+        if (Array.isArray(mesh.material)) {
+          mesh.material.forEach((m) => this.releaseMaterial(m));
+        } else if (mesh.material) {
+          this.releaseMaterial(mesh.material);
+        }
+        if (mesh.geometry) {
+          this.releaseResource(mesh.geometry);
+        }
+      } else {
+        // Untracked pure-procedural subtree: only dispose resources NOT tracked/shared elsewhere
+        const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+        for (const mat of materials) {
+          if (!mat) continue;
+          if (!this.entries.has(mat)) {
+            mat.dispose();
+          }
+        }
+        if (mesh.geometry && !this.entries.has(mesh.geometry)) {
+          mesh.geometry.dispose();
+        }
+      }
+    });
+  }
+
+  isTracked(resource: object | null | undefined): boolean {
+    return Boolean(resource && this.entries.has(resource));
+  }
+
+  getRefCount(resource: object | null | undefined): number {
+    if (!resource) return 0;
+    return this.entries.get(resource)?.count ?? 0;
+  }
+
+  getStats(): GpuResourceTrackerStats {
+    let activeGeometries = 0;
+    let activeMaterials = 0;
+    let activeTextures = 0;
+    this.entries.forEach((entry) => {
+      if (entry.kind === 'geometry') activeGeometries += 1;
+      else if (entry.kind === 'material') activeMaterials += 1;
+      else activeTextures += 1;
+    });
+    return {
+      activeGeometries,
+      activeMaterials,
+      activeTextures,
+      totalRetains: this.totalRetains,
+      totalReleases: this.totalReleases,
+      totalDisposes: this.totalDisposes,
+    };
+  }
+}
+
+/**
+ * Safely disposes cloned or procedural geometries/materials in detached scene subtrees.
+ * Respects an optional GpuResourceTracker so shared assets are never freed prematurely.
+ */
+export function disposeObject3D(
+  root: THREE.Object3D,
+  disposeGeometries = false,
+  tracker?: GpuResourceTracker,
+): void {
+  if (tracker) {
+    tracker.releaseObject3D(root);
+    return;
+  }
   root.traverse((obj) => {
     if ((obj as THREE.Mesh).isMesh) {
       const mesh = obj as THREE.Mesh;
@@ -149,18 +341,35 @@ export function disposeObject3D(root: THREE.Object3D, disposeGeometries = false)
   });
 }
 
+export interface CloneGltfOptions {
+  cloneMaterials?: boolean;
+  tracker?: GpuResourceTracker;
+}
+
 /**
  * Safely clones a loaded GLTF scene including SkinnedMesh skeletons and bone bindings.
+ * Optionally clones mesh materials so instance-specific tinting never mutates shared prototypes.
  */
-export function cloneGltfAsset(asset: LoadedGltfAsset): LoadedGltfAsset {
+export function cloneGltfAsset(
+  asset: LoadedGltfAsset,
+  opts: CloneGltfOptions = {},
+): LoadedGltfAsset {
   const clonedScene = SkeletonUtils.clone(asset.scene) as THREE.Group;
   clonedScene.traverse((obj) => {
     if ((obj as THREE.Mesh).isMesh) {
       const mesh = obj as THREE.Mesh;
       mesh.castShadow = true;
       mesh.receiveShadow = true;
+      if (opts.cloneMaterials && mesh.material) {
+        if (Array.isArray(mesh.material)) {
+          mesh.material = mesh.material.map((m) => m.clone());
+        } else {
+          mesh.material = mesh.material.clone();
+        }
+      }
     }
   });
+  opts.tracker?.retainObject3D(clonedScene);
   return {
     scene: clonedScene,
     animations: asset.animations,
@@ -168,7 +377,8 @@ export function cloneGltfAsset(asset: LoadedGltfAsset): LoadedGltfAsset {
 }
 
 /**
- * Asynchronous 3D asset loader (GLB/GLTF + Draco + KTX2 + HDR) with caching and clean disposal.
+ * Asynchronous 3D asset loader (GLB/GLTF + Draco + KTX2 + HDR) with caching,
+ * explicit GPU ownership tracking, reference counting, and safe disposal.
  */
 export class CityAssetManager {
   private readonly manager = new THREE.LoadingManager();
@@ -179,6 +389,7 @@ export class CityAssetManager {
   private readonly models = new Map<string, LoadedGltfAsset>();
   private readonly hdrTextures = new Map<string, THREE.Texture>();
   private readonly pendingLoads = new Map<string, Promise<LoadedGltfAsset | null>>();
+  public readonly resourceTracker = new GpuResourceTracker();
   private disposed = false;
 
   constructor(renderer?: THREE.WebGLRenderer) {
@@ -206,17 +417,38 @@ export class CityAssetManager {
     return typeof url === 'string' && url.trim().length > 0;
   }
 
-  async loadGltf(key: string, url: string): Promise<LoadedGltfAsset | null> {
+  registerPrototypeAsset(key: string, asset: LoadedGltfAsset): void {
+    if (this.disposed) return;
+    const prev = this.models.get(key);
+    if (prev) {
+      this.resourceTracker.releaseObject3D(prev.scene);
+    }
+    this.resourceTracker.retainObject3D(asset.scene);
+    this.models.set(key, asset);
+  }
+
+  cloneCachedAsset(key: string, opts: Omit<CloneGltfOptions, 'tracker'> = {}): LoadedGltfAsset | null {
+    if (this.disposed) return null;
+    const cached = this.models.get(key);
+    if (!cached) return null;
+    return cloneGltfAsset(cached, { ...opts, tracker: this.resourceTracker });
+  }
+
+  async loadGltf(
+    key: string,
+    url: string,
+    opts: Omit<CloneGltfOptions, 'tracker'> = {},
+  ): Promise<LoadedGltfAsset | null> {
     if (this.disposed || !this.hasRegisteredAsset(url)) return null;
     const cached = this.models.get(key);
     if (cached) {
-      return cloneGltfAsset(cached);
+      return cloneGltfAsset(cached, { ...opts, tracker: this.resourceTracker });
     }
 
     const existingPromise = this.pendingLoads.get(key);
     if (existingPromise) {
       const res = await existingPromise;
-      return res ? cloneGltfAsset(res) : null;
+      return res ? cloneGltfAsset(res, { ...opts, tracker: this.resourceTracker }) : null;
     }
 
     const promise = new Promise<LoadedGltfAsset | null>((resolve) => {
@@ -235,7 +467,7 @@ export class CityAssetManager {
             scene: root,
             animations: gltf.animations || [],
           };
-          this.models.set(key, asset);
+          this.registerPrototypeAsset(key, asset);
           resolve(asset);
         },
         undefined,
@@ -249,7 +481,19 @@ export class CityAssetManager {
 
     this.pendingLoads.set(key, promise);
     const loaded = await promise;
-    return loaded ? cloneGltfAsset(loaded) : null;
+    return loaded ? cloneGltfAsset(loaded, { ...opts, tracker: this.resourceTracker }) : null;
+  }
+
+  retainInstance(root: THREE.Object3D): void {
+    this.resourceTracker.retainObject3D(root);
+  }
+
+  releaseInstance(root: THREE.Object3D): void {
+    this.resourceTracker.releaseObject3D(root);
+  }
+
+  getResourceTrackerStats(): GpuResourceTrackerStats {
+    return this.resourceTracker.getStats();
   }
 
   async loadEnvironmentHdr(
@@ -286,17 +530,7 @@ export class CityAssetManager {
   dispose(): void {
     this.disposed = true;
     this.models.forEach((asset) => {
-      asset.scene.traverse((obj) => {
-        if ((obj as THREE.Mesh).isMesh) {
-          const mesh = obj as THREE.Mesh;
-          mesh.geometry.dispose();
-          if (Array.isArray(mesh.material)) {
-            mesh.material.forEach((m) => m.dispose());
-          } else {
-            mesh.material?.dispose();
-          }
-        }
-      });
+      this.resourceTracker.releaseObject3D(asset.scene);
     });
     this.models.clear();
     this.hdrTextures.forEach((tex) => tex.dispose());

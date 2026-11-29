@@ -28,6 +28,7 @@ import {
   sweepSegmentCapsule,
 } from '../navigation/worldRegistry';
 import { getHumanSpeedTilesPerSec, metersToTile, WORLD_SCALE } from '../worldScale';
+import { recordCitizenLifeEvent } from './citizenHistory';
 import { evaluateCitizenIntent, findBuildingTileById, findNearestMatchingBuilding } from './citizenNeeds';
 import { getScheduledSlot } from './citizenSchedule';
 
@@ -382,7 +383,7 @@ function stepBenchSequence(
     }
     if ((c.activityUntilHour ?? 0) <= 0.02) {
       c.benchPhase = 'standing_up';
-      c.benchTimer = 1.85;
+      c.benchTimer = 1.15;
       c.animState = 'StandUp';
     }
     return true;
@@ -390,36 +391,77 @@ function stepBenchSequence(
 
   if (c.benchPhase === 'standing_up') {
     c.animState = 'StandUp';
-    c.benchTimer = Math.max(0, (c.benchTimer ?? 1.85) - physicalDt);
-    // Smoothly step forward off bench planks onto approach point before releasing reservation
+    c.benchTimer = Math.max(0, (c.benchTimer ?? 1.15) - physicalDt);
+    // Physically step off bench planks along validated swept path before EVER releasing reservation
     const dx = seat.approachX - c.x;
     const dz = seat.approachZ - c.z;
     const dist = Math.hypot(dx, dz);
-    if (dist > 0.02 && physicalDt > 0 && c.benchTimer < 1.58) {
+    if (dist > 0.02 && physicalDt > 0 && c.benchTimer < 1.72) {
       const spd = metersToTile(1.05);
       const step = Math.min(dist, spd * physicalDt);
-      const nx = c.x + (dx / dist) * step;
-      const nz = c.z + (dz / dist) * step;
+      const dirX = dx / dist;
+      const dirZ = dz / dist;
+      const nx = c.x + dirX * step;
+      const nz = c.z + dirZ * step;
       const swept = sweepSegmentCapsule(registry, tiles, c.x, c.z, nx, nz, PEDESTRIAN_RADIUS * 0.72, {
         allowedSpotId: seat.id,
       });
+      let stepped = false;
       if (!swept.hit) {
         c.x = nx;
         c.z = nz;
         c.lastValidX = nx;
         c.lastValidZ = nz;
+        c.yaw = lerpAngle(c.yaw ?? seat.yaw, Math.atan2(dx, dz), physicalDt * 9);
+        stepped = true;
+      } else {
+        const baseAngle = Math.atan2(dirZ, dirX);
+        for (const aOff of [0.55, -0.55, 1.05, -1.05]) {
+          const sx = Math.cos(baseAngle + aOff);
+          const sz = Math.sin(baseAngle + aOff);
+          const ax = c.x + sx * step * 0.78;
+          const az = c.z + sz * step * 0.78;
+          const altSwept = sweepSegmentCapsule(
+            registry,
+            tiles,
+            c.x,
+            c.z,
+            ax,
+            az,
+            PEDESTRIAN_RADIUS * 0.72,
+            { allowedSpotId: seat.id },
+          );
+          if (!altSwept.hit) {
+            c.x = ax;
+            c.z = az;
+            c.lastValidX = ax;
+            c.lastValidZ = az;
+            c.yaw = lerpAngle(c.yaw ?? seat.yaw, Math.atan2(sx, sz), physicalDt * 8);
+            stepped = true;
+            break;
+          }
+        }
       }
-      c.movementState = 'walking';
-      c.currentSpeed = spd;
+      if (stepped) {
+        c.movementState = 'walking';
+        c.currentSpeed = spd;
+        c.blockedReason = undefined;
+      } else {
+        c.movementState = 'waiting';
+        c.animState = 'Wait';
+        c.currentSpeed = 0;
+        c.blockedReason = 'Saída do banco bloqueada';
+      }
     } else {
       c.movementState = 'stopped';
       c.currentSpeed = 0;
     }
 
     const clearOfBench = !isCircleBlocked(registry, tiles, c.x, c.z, PEDESTRIAN_RADIUS * 0.72).blocked;
+    const distFromSeat = Math.hypot(c.x - seat.x, c.z - seat.z);
     const reachedApproach = Math.hypot(seat.approachX - c.x, seat.approachZ - c.z) <= 0.045;
 
-    if ((reachedApproach && clearOfBench) || (c.benchTimer <= 0 && clearOfBench)) {
+    if (clearOfBench && (reachedApproach || distFromSeat >= 0.08 || c.benchTimer <= 0)) {
       c.benchPhase = null;
       c.benchTimer = 0;
       releaseCitizenSpots(registry, c.id);
@@ -428,28 +470,20 @@ function stepBenchSequence(
       c.animState = 'Idle';
       c.movementState = 'stopped';
       c.currentSpeed = 0;
+      c.blockedReason = undefined;
       c.decisionCooldown = 0;
       return false;
     }
 
     if (c.benchTimer <= 0) {
-      // If timer elapsed while still overlapping bench collider, step onto clear approach point first
-      if (!isCircleBlocked(registry, tiles, seat.approachX, seat.approachZ, PEDESTRIAN_RADIUS * 0.72).blocked) {
-        c.x = seat.approachX;
-        c.z = seat.approachZ;
-        c.lastValidX = seat.approachX;
-        c.lastValidZ = seat.approachZ;
-      }
-      c.benchPhase = null;
-      c.benchTimer = 0;
-      releaseCitizenSpots(registry, c.id);
-      c.occupiedSpotId = null;
-      c.sittingYaw = undefined;
-      c.animState = 'Idle';
-      c.movementState = 'stopped';
+      // Exit is blocked while still overlapping bench collider: wait safely & keep spot reserved (NO snap/teleport)
+      c.benchPhase = 'standing_up';
+      c.benchTimer = 0.65;
+      c.movementState = 'waiting';
+      c.animState = 'Wait';
       c.currentSpeed = 0;
-      c.decisionCooldown = 0;
-      return false;
+      c.blockedReason = 'Saída do banco bloqueada';
+      return true;
     }
     return true;
   }
@@ -548,13 +582,16 @@ export function stepCitizenBehaviorAndMotion(
         c.z = currentBuilding.z;
         c.movementState = 'stopped';
         c.animState = c.behaviorState === 'Working' ? 'Work' : c.behaviorState === 'Shopping' ? 'Shop' : 'Idle';
-      } else if (c.behaviorState === 'Socializing' && c.talkingWithId) {
+      } else if (c.talkingWithId) {
         const partner = allCitizens.find((o) => o.id === c.talkingWithId);
-        if (partner && Math.hypot(partner.x - c.x, partner.z - c.z) < 1.3) {
-          c.yaw = lerpAngle(c.yaw ?? 0, Math.atan2(partner.x - c.x, partner.z - c.z), physicalDt * 6);
-          c.animState = 'Talk';
+        if (partner && !partner.insideBuildingId && Math.hypot(partner.x - c.x, partner.z - c.z) < 1.35) {
+          c.yaw = lerpAngle(c.yaw ?? 0, Math.atan2(partner.x - c.x, partner.z - c.z), Math.max(0.15, physicalDt * 6));
+          c.movementState = 'stopped';
+          c.animState = c.socialInteractionId ? (c.animState === 'Idle' || c.animState === 'Wait' ? c.animState : 'Talk') : 'Talk';
         } else {
           c.talkingWithId = null;
+          c.socialInteractionId = null;
+          c.socialRole = null;
           c.animState = 'Idle';
         }
       }
@@ -662,28 +699,51 @@ export function stepCitizenBehaviorAndMotion(
         return;
       }
 
-      // Exit current building onto its clear front entrance (validated against world colliders) before routing
+      // Exit current building onto its clear front entrance/sidewalk (validated against world colliders; NEVER teleport)
       if (c.insideBuildingId && currentBuilding) {
         const curAccess = computeBuildingAccess(tiles, currentBuilding);
-        const exitCandidates = [curAccess.entrancePoint, curAccess.sidewalkPoint];
-        let exitPt = exitCandidates.find(
+        const dirX = curAccess.sidewalkPoint.x - curAccess.entrancePoint.x;
+        const dirZ = curAccess.sidewalkPoint.z - curAccess.entrancePoint.z;
+        const len = Math.hypot(dirX, dirZ) || 1;
+        const tanX = -dirZ / len;
+        const tanZ = dirX / len;
+        const exitCandidates: PathPoint[] = [
+          curAccess.entrancePoint,
+          curAccess.sidewalkPoint,
+          { x: curAccess.entrancePoint.x + tanX * 0.08, z: curAccess.entrancePoint.z + tanZ * 0.08 },
+          { x: curAccess.entrancePoint.x - tanX * 0.08, z: curAccess.entrancePoint.z - tanZ * 0.08 },
+          { x: curAccess.sidewalkPoint.x + tanX * 0.1, z: curAccess.sidewalkPoint.z + tanZ * 0.1 },
+          { x: curAccess.sidewalkPoint.x - tanX * 0.1, z: curAccess.sidewalkPoint.z - tanZ * 0.1 },
+        ];
+        const exitPt = exitCandidates.find(
           (pt) =>
+            Math.hypot(pt.x - currentBuilding.x, pt.z - currentBuilding.z) <= 0.92 &&
             !isCircleBlocked(registry, tiles, pt.x, pt.z, PEDESTRIAN_RADIUS * 0.8, {
               allowedBuildingId: currentBuilding.building?.id,
               vehicles,
             }).blocked,
         );
         if (!exitPt) {
-          const safeNode = findNearestPedestrianNode(navCache.pedestrianGraph, c.x, c.z, 3, tiles, registry);
-          if (safeNode) exitPt = { x: safeNode.x, z: safeNode.z };
+          c.x = currentBuilding.x;
+          c.z = currentBuilding.z;
+          c.lastValidX = currentBuilding.x;
+          c.lastValidZ = currentBuilding.z;
+          c.behaviorState = 'WaitingForPath';
+          c.movementState = 'waiting';
+          c.animState = 'Wait';
+          c.currentSpeed = 0;
+          c.blockedReason = 'Saída do edifício bloqueada';
+          c.thought = 'Aguardando a saída do imóvel desobstruir.';
+          c.decisionCooldown = 0.45;
+          c.state = mapBehaviorToLegacyState(c.behaviorState);
+          return;
         }
-        if (exitPt) {
-          c.x = exitPt.x;
-          c.z = exitPt.z;
-          c.lastValidX = c.x;
-          c.lastValidZ = c.z;
-        }
+        c.x = exitPt.x;
+        c.z = exitPt.z;
+        c.lastValidX = c.x;
+        c.lastValidZ = c.z;
         c.insideBuildingId = null;
+        c.blockedReason = undefined;
       }
 
       const routed = assignRouteToTile(c, destTile, tiles, navCache);
@@ -749,6 +809,23 @@ export function stepCitizenBehaviorAndMotion(
           c.x = destBuilding.x;
           c.z = destBuilding.z;
           c.animState = arrivedBehavior === 'Working' ? 'Work' : arrivedBehavior === 'Shopping' ? 'Shop' : 'Idle';
+          const approxYear = Math.max(1, Math.floor((Math.max(1, day) - 1) / 360) + 1);
+          const approxDayInYear = ((Math.max(1, day) - 1) % 360) + 1;
+          if (arrivedBehavior === 'ReceivingMedicalCare') {
+            recordCitizenLifeEvent(c, {
+              day: approxDayInYear,
+              year: approxYear,
+              category: 'saude',
+              text: `Recebeu atendimento médico em ${BUILDING_CATALOG[destBuilding.building.type].name}.`,
+            });
+          } else if (arrivedBehavior === 'Studying') {
+            recordCitizenLifeEvent(c, {
+              day: approxDayInYear,
+              year: approxYear,
+              category: 'educacao',
+              text: `Frequentou aulas em ${BUILDING_CATALOG[destBuilding.building.type].name}.`,
+            });
+          }
         } else {
           c.insideBuildingId = null;
           if (c.occupiedSpotId && c.sittingYaw !== undefined) {
@@ -759,6 +836,16 @@ export function stepCitizenBehaviorAndMotion(
           } else {
             c.animState =
               arrivedBehavior === 'Socializing' || arrivedBehavior === 'Protesting' ? 'Talk' : 'Idle';
+          }
+          if (arrivedBehavior === 'Protesting') {
+            const approxYear = Math.max(1, Math.floor((Math.max(1, day) - 1) / 360) + 1);
+            const approxDayInYear = ((Math.max(1, day) - 1) % 360) + 1;
+            recordCitizenLifeEvent(c, {
+              day: approxDayInYear,
+              year: approxYear,
+              category: 'cidade',
+              text: 'Participou de manifestação por melhorias no bairro.',
+            });
           }
         }
         c.state = mapBehaviorToLegacyState(c.behaviorState);

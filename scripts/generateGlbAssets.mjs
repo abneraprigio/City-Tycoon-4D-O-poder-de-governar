@@ -850,21 +850,22 @@ function buildRiggedCitizenGlb(variant) {
     skinRigid(handR, 9),
   ]);
 
-  // Sculpted hair style tailored per character variant
+  // Sculpted hair style tailored per character variant (fuller stylized strands)
   const hairParts = [
     skinRigid(
       sculptedEllipsoidMeshData(
-        0.054 * s,
-        0.044 * s,
-        0.056 * s,
+        0.055 * s,
+        0.046 * s,
+        0.057 * s,
         10,
         14,
         0,
-        0.456 * s,
-        -0.009 * s,
+        0.457 * s,
+        -0.010 * s,
         (nx, ny, nz) => ({
-          sy: ny < 0 ? 0.62 : 1.04,
-          dz: nz < -0.3 ? -0.005 * s : 0,
+          sy: ny < 0 ? 0.64 : 1.05,
+          dz: nz < -0.3 ? -0.006 * s : 0,
+          sx: 1 + 0.04 * Math.sin(nx * 6),
         }),
       ),
       5,
@@ -872,36 +873,37 @@ function buildRiggedCitizenGlb(variant) {
   ];
   if (variant === 'adult') {
     hairParts.push(
-      skinRigid(sculptedEllipsoidMeshData(0.036 * s, 0.020 * s, 0.030 * s, 7, 10, -0.014 * s, 0.484 * s, 0.016 * s), 5),
-      skinRigid(boxMeshData(0.098 * s, 0.038 * s, 0.036 * s, 0, 0.440 * s, -0.036 * s), 5),
+      skinRigid(sculptedEllipsoidMeshData(0.038 * s, 0.022 * s, 0.032 * s, 7, 10, -0.013 * s, 0.486 * s, 0.016 * s), 5),
+      skinRigid(sculptedEllipsoidMeshData(0.048 * s, 0.026 * s, 0.024 * s, 6, 9, 0, 0.440 * s, -0.038 * s), 5),
+      skinRigid(sculptedEllipsoidMeshData(0.014 * s, 0.026 * s, 0.022 * s, 5, 7, -0.046 * s, 0.445 * s, 0.008 * s), 5),
+      skinRigid(sculptedEllipsoidMeshData(0.014 * s, 0.026 * s, 0.022 * s, 5, 7, 0.046 * s, 0.445 * s, 0.008 * s), 5),
     );
   } else if (variant === 'elder') {
     hairParts.push(
-      skinRigid(sculptedEllipsoidMeshData(0.026 * s, 0.024 * s, 0.024 * s, 7, 10, 0, 0.445 * s, -0.056 * s), 5),
-      skinRigid(boxMeshData(0.028 * s, 0.008 * s, 0.012 * s, 0, 0.415 * s, 0.049 * s), 5),
+      skinRigid(sculptedEllipsoidMeshData(0.027 * s, 0.025 * s, 0.025 * s, 7, 10, 0, 0.446 * s, -0.056 * s), 5),
+      skinRigid(sculptedEllipsoidMeshData(0.016 * s, 0.006 * s, 0.008 * s, 5, 6, 0, 0.415 * s, 0.049 * s), 5),
     );
   } else {
-    // Youth: layered bangs + sporty ponytail
     hairParts.push(
-      skinRigid(sculptedEllipsoidMeshData(0.024 * s, 0.022 * s, 0.038 * s, 7, 10, 0, 0.458 * s, -0.062 * s), 5),
-      skinRigid(sculptedEllipsoidMeshData(0.042 * s, 0.014 * s, 0.024 * s, 6, 8, 0, 0.474 * s, 0.026 * s), 5),
+      skinRigid(sculptedEllipsoidMeshData(0.024 * s, 0.024 * s, 0.040 * s, 7, 10, 0, 0.458 * s, -0.062 * s), 5),
+      skinRigid(sculptedEllipsoidMeshData(0.044 * s, 0.015 * s, 0.025 * s, 6, 8, 0, 0.475 * s, 0.026 * s), 5),
     );
   }
   const hairData = combineSkinned(hairParts);
 
   // Stylized eyes & brows on Head joint
   const eyesData = combineSkinned([
-    skinRigid(sculptedEllipsoidMeshData(0.0065 * s, 0.0075 * s, 0.005 * s, 5, 7, -0.018 * s, 0.436 * s, 0.046 * s), 5),
-    skinRigid(sculptedEllipsoidMeshData(0.0065 * s, 0.0075 * s, 0.005 * s, 5, 7, 0.018 * s, 0.436 * s, 0.046 * s), 5),
+    skinRigid(sculptedEllipsoidMeshData(0.0068 * s, 0.0078 * s, 0.005 * s, 5, 7, -0.018 * s, 0.436 * s, 0.046 * s), 5),
+    skinRigid(sculptedEllipsoidMeshData(0.0068 * s, 0.0078 * s, 0.005 * s, 5, 7, 0.018 * s, 0.436 * s, 0.046 * s), 5),
     skinRigid(boxMeshData(0.016 * s, 0.004 * s, 0.006 * s, -0.018 * s, 0.449 * s, 0.046 * s), 5),
     skinRigid(boxMeshData(0.016 * s, 0.004 * s, 0.006 * s, 0.018 * s, 0.449 * s, 0.046 * s), 5),
   ]);
 
-  // Sculpted sneaker/shoe silhouette bound to ShinL (11) & ShinR (13)
+  // Sculpted sneaker/shoe silhouette (outsole + rounded toe vamp) bound to ShinL (11) & ShinR (13)
   const makeShoeGeom = (xOff) =>
     mergeMeshParts([
-      boxMeshData(0.052 * s, 0.026 * s, 0.076 * s, xOff, 0.013 * s, 0.012 * s),
-      sculptedEllipsoidMeshData(0.026 * s, 0.015 * s, 0.034 * s, 6, 8, xOff, 0.022 * s, 0.022 * s),
+      boxMeshData(0.050 * s, 0.014 * s, 0.078 * s, xOff, 0.007 * s, 0.012 * s),
+      sculptedEllipsoidMeshData(0.025 * s, 0.018 * s, 0.039 * s, 6, 8, xOff, 0.020 * s, 0.016 * s),
     ]);
   const shoesData = combineSkinned([
     skinRigid(makeShoeGeom(-0.036 * s), 11),
@@ -1179,23 +1181,93 @@ function generateAllAssets() {
     fs.writeFileSync(path.join(OUT_DIR, 'characters', `citizen_${variant}_rigged.glb`), buf);
   }
 
-  // 2. Vehicles (Y=0 grounded, +Z forward, matching WORLD_SCALE.vehicleSpecs)
-  const buildVehicle = (spec) =>
-    buildStaticGlb(
+  // 2. Sculpted Multi-Part Automotive Vehicles (Y=0 grounded, +Z forward, matching WORLD_SCALE.vehicleSpecs)
+  // Cross-section extruded prism along Z (each slice: { z, halfW, yBottom, yTop })
+  const extrudedProfileZ = (slices) => {
+    const positions = [];
+    const uvs = [];
+    const indices = [];
+    const ringPts = 4; // [BL, BR, TR, TL]
+    for (let i = 0; i < slices.length; i++) {
+      const s = slices[i];
+      const v = i / Math.max(1, slices.length - 1);
+      const pts = [
+        [-s.halfW, s.yBottom, s.z],
+        [s.halfW, s.yBottom, s.z],
+        [s.halfW * (s.topScale ?? 1), s.yTop, s.z],
+        [-s.halfW * (s.topScale ?? 1), s.yTop, s.z],
+      ];
+      for (let k = 0; k < ringPts; k++) {
+        positions.push(pts[k][0], pts[k][1], pts[k][2]);
+        uvs.push(k / 3, v);
+      }
+    }
+    for (let i = 0; i < slices.length - 1; i++) {
+      const a = i * 4;
+      const b = (i + 1) * 4;
+      // Right, Top, Left, Bottom quads
+      indices.push(a + 1, a + 2, b + 2, a + 1, b + 2, b + 1);
+      indices.push(a + 2, a + 3, b + 3, a + 2, b + 3, b + 2);
+      indices.push(a + 3, a + 0, b + 0, a + 3, b + 0, b + 3);
+      indices.push(a + 0, a + 1, b + 1, a + 0, b + 1, b + 0);
+    }
+    // Front (+Z last slice) and Back (-Z first slice) caps
+    const last = (slices.length - 1) * 4;
+    indices.push(last + 0, last + 1, last + 2, last + 0, last + 2, last + 3);
+    indices.push(0, 2, 1, 0, 3, 2);
+    const normals = computeSmoothNormals(positions, indices);
+    return { positions, normals, uvs, indices };
+  };
+
+  const buildCarGlb = (spec) => {
+    const hw = spec.w * 0.5;
+    const hl = spec.l * 0.5;
+    const y0 = spec.wr * 0.65;
+    const beltY = spec.wr + spec.bh;
+    const roofY = beltY + spec.ch;
+    const isHatch = spec.style === 'hatch';
+    const bodyGeoms = [
+      extrudedProfileZ([
+        { z: -hl, halfW: hw * 0.92, yBottom: y0 + 0.015, yTop: beltY - 0.01, topScale: 0.96 },
+        { z: -hl * 0.72, halfW: hw, yBottom: y0, yTop: beltY, topScale: 0.97 },
+        { z: hl * 0.28, halfW: hw, yBottom: y0, yTop: beltY, topScale: 0.97 },
+        { z: hl * 0.82, halfW: hw * 0.95, yBottom: y0 + 0.01, yTop: beltY * 0.88, topScale: 0.94 },
+        { z: hl, halfW: hw * 0.86, yBottom: y0 + 0.02, yTop: beltY * 0.76, topScale: 0.92 },
+      ]),
+      // Painted roof cap & side mirrors
+      boxMeshData(spec.cw * 0.9, 0.016, isHatch ? spec.cl * 0.72 : spec.cl * 0.6, 0, roofY - 0.006, spec.cz - (isHatch ? 0.02 : 0.01)),
+      boxMeshData(0.028, 0.020, 0.032, -hw - 0.012, beltY + 0.012, spec.cz + spec.cl * 0.28),
+      boxMeshData(0.028, 0.020, 0.032, hw + 0.012, beltY + 0.012, spec.cz + spec.cl * 0.28),
+    ];
+
+    const cabSlices = isHatch
+      ? [
+          { z: spec.cz - spec.cl * 0.54, halfW: spec.cw * 0.5, yBottom: beltY - 0.005, yTop: roofY - 0.01, topScale: 0.86 },
+          { z: spec.cz - spec.cl * 0.36, halfW: spec.cw * 0.5, yBottom: beltY - 0.005, yTop: roofY, topScale: 0.86 },
+          { z: spec.cz + spec.cl * 0.22, halfW: spec.cw * 0.5, yBottom: beltY - 0.005, yTop: roofY, topScale: 0.86 },
+          { z: spec.cz + spec.cl * 0.52, halfW: spec.cw * 0.5, yBottom: beltY - 0.005, yTop: beltY + 0.01, topScale: 0.88 },
+        ]
+      : [
+          { z: spec.cz - spec.cl * 0.54, halfW: spec.cw * 0.5, yBottom: beltY - 0.005, yTop: beltY + 0.01, topScale: 0.86 },
+          { z: spec.cz - spec.cl * 0.28, halfW: spec.cw * 0.5, yBottom: beltY - 0.005, yTop: roofY, topScale: 0.86 },
+          { z: spec.cz + spec.cl * 0.22, halfW: spec.cw * 0.5, yBottom: beltY - 0.005, yTop: roofY, topScale: 0.86 },
+          { z: spec.cz + spec.cl * 0.54, halfW: spec.cw * 0.5, yBottom: beltY - 0.005, yTop: beltY + 0.01, topScale: 0.88 },
+        ];
+
+    return buildStaticGlb(
       [
+        { matName: 'mat_body', color: spec.bodyColor, roughness: 0.26, metalness: 0.45, geoms: bodyGeoms },
+        { matName: 'mat_cabin', color: 0x1e293b, roughness: 0.12, metalness: 0.38, geoms: [extrudedProfileZ(cabSlices)] },
         {
-          matName: 'mat_body',
-          color: spec.bodyColor,
-          roughness: 0.26,
-          metalness: 0.45,
-          geoms: [boxMeshData(spec.w, spec.bh, spec.l, 0, spec.wr + spec.bh * 0.5, 0)],
-        },
-        {
-          matName: 'mat_cabin',
-          color: 0x1e293b,
-          roughness: 0.14,
-          metalness: 0.35,
-          geoms: [boxMeshData(spec.cw, spec.ch, spec.cl, 0, spec.wr + spec.bh + spec.ch * 0.45, spec.cz)],
+          matName: 'mat_trim',
+          color: 0x27272a,
+          roughness: 0.65,
+          metalness: 0.2,
+          geoms: [
+            boxMeshData(spec.w * 0.94, 0.032, 0.03, 0, y0 + 0.022, hl - 0.005), // Front bumper
+            boxMeshData(spec.w * 0.94, 0.032, 0.03, 0, y0 + 0.022, -hl + 0.005), // Rear bumper
+            boxMeshData(spec.w * 0.48, 0.028, 0.02, 0, y0 + 0.055, hl + 0.002), // Grille
+          ],
         },
         {
           matName: 'mat_tires',
@@ -1203,10 +1275,22 @@ function generateAllAssets() {
           roughness: 0.88,
           metalness: 0.06,
           geoms: [
-            cylinderMeshData(spec.wr, spec.wr, spec.ww, 10, -spec.w * 0.46, spec.wr, spec.ax, 0, Math.PI / 2),
-            cylinderMeshData(spec.wr, spec.wr, spec.ww, 10, spec.w * 0.46, spec.wr, spec.ax, 0, Math.PI / 2),
-            cylinderMeshData(spec.wr, spec.wr, spec.ww, 10, -spec.w * 0.46, spec.wr, -spec.ax, 0, Math.PI / 2),
-            cylinderMeshData(spec.wr, spec.wr, spec.ww, 10, spec.w * 0.46, spec.wr, -spec.ax, 0, Math.PI / 2),
+            cylinderMeshData(spec.wr, spec.wr, spec.ww, 12, -spec.w * 0.46, spec.wr, spec.ax, 0, Math.PI / 2),
+            cylinderMeshData(spec.wr, spec.wr, spec.ww, 12, spec.w * 0.46, spec.wr, spec.ax, 0, Math.PI / 2),
+            cylinderMeshData(spec.wr, spec.wr, spec.ww, 12, -spec.w * 0.46, spec.wr, -spec.ax, 0, Math.PI / 2),
+            cylinderMeshData(spec.wr, spec.wr, spec.ww, 12, spec.w * 0.46, spec.wr, -spec.ax, 0, Math.PI / 2),
+          ],
+        },
+        {
+          matName: 'mat_rims',
+          color: 0xcbd5e1,
+          roughness: 0.28,
+          metalness: 0.78,
+          geoms: [
+            cylinderMeshData(spec.wr * 0.56, spec.wr * 0.56, spec.ww + 0.004, 10, -spec.w * 0.46, spec.wr, spec.ax, 0, Math.PI / 2),
+            cylinderMeshData(spec.wr * 0.56, spec.wr * 0.56, spec.ww + 0.004, 10, spec.w * 0.46, spec.wr, spec.ax, 0, Math.PI / 2),
+            cylinderMeshData(spec.wr * 0.56, spec.wr * 0.56, spec.ww + 0.004, 10, -spec.w * 0.46, spec.wr, -spec.ax, 0, Math.PI / 2),
+            cylinderMeshData(spec.wr * 0.56, spec.wr * 0.56, spec.ww + 0.004, 10, spec.w * 0.46, spec.wr, -spec.ax, 0, Math.PI / 2),
           ],
         },
         {
@@ -1215,8 +1299,8 @@ function generateAllAssets() {
           emissive: 0xfffbeb,
           roughness: 0.2,
           geoms: [
-            boxMeshData(0.05, 0.032, 0.015, -spec.w * 0.34, spec.wr + spec.bh * 0.48, spec.l * 0.5 + 0.005),
-            boxMeshData(0.05, 0.032, 0.015, spec.w * 0.34, spec.wr + spec.bh * 0.48, spec.l * 0.5 + 0.005),
+            boxMeshData(0.052, 0.028, 0.016, -spec.w * 0.34, spec.wr + spec.bh * 0.44, hl + 0.004),
+            boxMeshData(0.052, 0.028, 0.016, spec.w * 0.34, spec.wr + spec.bh * 0.44, hl + 0.004),
           ],
         },
         {
@@ -1225,29 +1309,207 @@ function generateAllAssets() {
           emissive: 0xef4444,
           roughness: 0.25,
           geoms: [
-            boxMeshData(0.055, 0.034, 0.015, -spec.w * 0.34, spec.wr + spec.bh * 0.48, -spec.l * 0.5 - 0.005),
-            boxMeshData(0.055, 0.034, 0.015, spec.w * 0.34, spec.wr + spec.bh * 0.48, -spec.l * 0.5 - 0.005),
+            boxMeshData(0.056, 0.030, 0.016, -spec.w * 0.34, spec.wr + spec.bh * 0.48, -hl - 0.004),
+            boxMeshData(0.056, 0.030, 0.016, spec.w * 0.34, spec.wr + spec.bh * 0.48, -hl - 0.004),
           ],
         },
       ],
       spec.name,
     );
+  };
+
+  const buildBusGlb = () => {
+    const w = 0.403, l = 1.56, wr = 0.072, ww = 0.048, ax = 0.47;
+    const hw = w * 0.5, hl = l * 0.5;
+    return buildStaticGlb(
+      [
+        {
+          matName: 'mat_body',
+          color: 0x2563eb,
+          roughness: 0.3,
+          metalness: 0.38,
+          geoms: [
+            extrudedProfileZ([
+              { z: -hl, halfW: hw * 0.96, yBottom: 0.06, yTop: 0.48, topScale: 0.96 },
+              { z: hl * 0.92, halfW: hw, yBottom: 0.06, yTop: 0.49, topScale: 0.96 },
+              { z: hl, halfW: hw * 0.94, yBottom: 0.07, yTop: 0.45, topScale: 0.94 },
+            ]),
+            boxMeshData(w * 0.55, 0.035, 0.45, 0, 0.505, -0.1), // Roof AC pod
+            boxMeshData(0.025, 0.045, 0.03, -hw - 0.014, 0.34, hl - 0.04),
+            boxMeshData(0.025, 0.045, 0.03, hw + 0.014, 0.34, hl - 0.04),
+          ],
+        },
+        {
+          matName: 'mat_cabin',
+          color: 0x1e293b,
+          roughness: 0.14,
+          metalness: 0.35,
+          geoms: [
+            boxMeshData(w * 1.01, 0.14, l * 0.88, 0, 0.35, 0.02), // Continuous panoramic window strip
+            boxMeshData(w * 0.9, 0.18, 0.03, 0, 0.33, hl - 0.01), // Front windshield
+          ],
+        },
+        {
+          matName: 'mat_trim',
+          color: 0x1e293b,
+          roughness: 0.7,
+          geoms: [
+            boxMeshData(w * 0.98, 0.04, 0.04, 0, 0.08, hl + 0.004),
+            boxMeshData(w * 0.98, 0.04, 0.04, 0, 0.08, -hl - 0.004),
+          ],
+        },
+        {
+          matName: 'mat_tires',
+          color: 0x18181b,
+          roughness: 0.88,
+          geoms: [
+            cylinderMeshData(wr, wr, ww, 12, -w * 0.46, wr, ax, 0, Math.PI / 2),
+            cylinderMeshData(wr, wr, ww, 12, w * 0.46, wr, ax, 0, Math.PI / 2),
+            cylinderMeshData(wr, wr, ww, 12, -w * 0.46, wr, -ax, 0, Math.PI / 2),
+            cylinderMeshData(wr, wr, ww, 12, w * 0.46, wr, -ax, 0, Math.PI / 2),
+          ],
+        },
+        {
+          matName: 'mat_rims',
+          color: 0xcbd5e1,
+          roughness: 0.3,
+          metalness: 0.75,
+          geoms: [
+            cylinderMeshData(wr * 0.54, wr * 0.54, ww + 0.004, 10, -w * 0.46, wr, ax, 0, Math.PI / 2),
+            cylinderMeshData(wr * 0.54, wr * 0.54, ww + 0.004, 10, w * 0.46, wr, ax, 0, Math.PI / 2),
+            cylinderMeshData(wr * 0.54, wr * 0.54, ww + 0.004, 10, -w * 0.46, wr, -ax, 0, Math.PI / 2),
+            cylinderMeshData(wr * 0.54, wr * 0.54, ww + 0.004, 10, w * 0.46, wr, -ax, 0, Math.PI / 2),
+          ],
+        },
+        {
+          matName: 'mat_headlights',
+          color: 0xfef9c3,
+          emissive: 0xfffbeb,
+          geoms: [
+            boxMeshData(0.06, 0.032, 0.015, -w * 0.34, 0.14, hl + 0.008),
+            boxMeshData(0.06, 0.032, 0.015, w * 0.34, 0.14, hl + 0.008),
+          ],
+        },
+        {
+          matName: 'mat_taillights',
+          color: 0xdc2626,
+          emissive: 0xef4444,
+          geoms: [
+            boxMeshData(0.06, 0.034, 0.015, -w * 0.36, 0.16, -hl - 0.006),
+            boxMeshData(0.06, 0.034, 0.015, w * 0.36, 0.16, -hl - 0.006),
+          ],
+        },
+      ],
+      'CityBus',
+    );
+  };
+
+  const buildTruckGlb = () => {
+    const w = 0.392, l = 1.3, wr = 0.072, ww = 0.048, ax = 0.38;
+    const hw = w * 0.5, hl = l * 0.5;
+    return buildStaticGlb(
+      [
+        {
+          matName: 'mat_body',
+          color: 0xd97706,
+          roughness: 0.32,
+          metalness: 0.42,
+          geoms: [
+            // Front sculpted cab
+            extrudedProfileZ([
+              { z: 0.24, halfW: hw * 0.94, yBottom: 0.08, yTop: 0.43, topScale: 0.94 },
+              { z: hl * 0.88, halfW: hw * 0.94, yBottom: 0.08, yTop: 0.42, topScale: 0.92 },
+              { z: hl, halfW: hw * 0.88, yBottom: 0.09, yTop: 0.27, topScale: 0.9 },
+            ]),
+            boxMeshData(0.024, 0.05, 0.025, -hw - 0.012, 0.30, hl - 0.12),
+            boxMeshData(0.024, 0.05, 0.025, hw + 0.012, 0.30, hl - 0.12),
+          ],
+        },
+        {
+          matName: 'mat_cargo',
+          color: 0xf1f5f9,
+          roughness: 0.55,
+          metalness: 0.18,
+          geoms: [boxMeshData(w * 0.98, 0.33, 0.86, 0, 0.285, -0.21)],
+        },
+        {
+          matName: 'mat_cabin',
+          color: 0x1e293b,
+          roughness: 0.14,
+          metalness: 0.35,
+          geoms: [
+            boxMeshData(w * 0.86, 0.11, 0.16, 0, 0.34, hl - 0.12),
+          ],
+        },
+        {
+          matName: 'mat_trim',
+          color: 0x27272a,
+          roughness: 0.72,
+          geoms: [
+            boxMeshData(w * 0.92, 0.04, l * 0.96, 0, 0.085, 0),
+          ],
+        },
+        {
+          matName: 'mat_tires',
+          color: 0x18181b,
+          roughness: 0.88,
+          geoms: [
+            cylinderMeshData(wr, wr, ww, 12, -w * 0.46, wr, ax, 0, Math.PI / 2),
+            cylinderMeshData(wr, wr, ww, 12, w * 0.46, wr, ax, 0, Math.PI / 2),
+            cylinderMeshData(wr, wr, ww, 12, -w * 0.46, wr, -ax, 0, Math.PI / 2),
+            cylinderMeshData(wr, wr, ww, 12, w * 0.46, wr, -ax, 0, Math.PI / 2),
+          ],
+        },
+        {
+          matName: 'mat_rims',
+          color: 0xcbd5e1,
+          roughness: 0.3,
+          metalness: 0.75,
+          geoms: [
+            cylinderMeshData(wr * 0.54, wr * 0.54, ww + 0.004, 10, -w * 0.46, wr, ax, 0, Math.PI / 2),
+            cylinderMeshData(wr * 0.54, wr * 0.54, ww + 0.004, 10, w * 0.46, wr, ax, 0, Math.PI / 2),
+            cylinderMeshData(wr * 0.54, wr * 0.54, ww + 0.004, 10, -w * 0.46, wr, -ax, 0, Math.PI / 2),
+            cylinderMeshData(wr * 0.54, wr * 0.54, ww + 0.004, 10, w * 0.46, wr, -ax, 0, Math.PI / 2),
+          ],
+        },
+        {
+          matName: 'mat_headlights',
+          color: 0xfef9c3,
+          emissive: 0xfffbeb,
+          geoms: [
+            boxMeshData(0.055, 0.03, 0.015, -w * 0.34, 0.14, hl + 0.006),
+            boxMeshData(0.055, 0.03, 0.015, w * 0.34, 0.14, hl + 0.006),
+          ],
+        },
+        {
+          matName: 'mat_taillights',
+          color: 0xdc2626,
+          emissive: 0xef4444,
+          geoms: [
+            boxMeshData(0.055, 0.032, 0.015, -w * 0.36, 0.14, -hl - 0.005),
+            boxMeshData(0.055, 0.032, 0.015, w * 0.36, 0.14, -hl - 0.005),
+          ],
+        },
+      ],
+      'CargoTruck',
+    );
+  };
 
   fs.writeFileSync(
     path.join(OUT_DIR, 'vehicles', 'hatchback.glb'),
-    buildVehicle({ name: 'Hatchback', w: 0.292, bh: 0.11, l: 0.65, cw: 0.248, ch: 0.088, cl: 0.36, cz: -0.04, wr: 0.054, ww: 0.038, ax: 0.195, bodyColor: 0xe2e8f0 }),
+    buildCarGlb({ name: 'Hatchback', style: 'hatch', w: 0.292, bh: 0.108, l: 0.65, cw: 0.246, ch: 0.088, cl: 0.37, cz: -0.05, wr: 0.054, ww: 0.038, ax: 0.195, bodyColor: 0xe2e8f0 }),
   );
   fs.writeFileSync(
     path.join(OUT_DIR, 'vehicles', 'sedan.glb'),
-    buildVehicle({ name: 'Sedan', w: 0.303, bh: 0.105, l: 0.75, cw: 0.255, ch: 0.086, cl: 0.36, cz: -0.03, wr: 0.056, ww: 0.038, ax: 0.23, bodyColor: 0x94a3b8 }),
+    buildCarGlb({ name: 'Sedan', style: 'sedan', w: 0.303, bh: 0.104, l: 0.75, cw: 0.252, ch: 0.086, cl: 0.36, cz: -0.02, wr: 0.056, ww: 0.038, ax: 0.23, bodyColor: 0x94a3b8 }),
   );
   fs.writeFileSync(
     path.join(OUT_DIR, 'vehicles', 'city_bus.glb'),
-    buildVehicle({ name: 'CityBus', w: 0.403, bh: 0.34, l: 1.56, cw: 0.378, ch: 0.11, cl: 1.44, cz: 0, wr: 0.072, ww: 0.048, ax: 0.47, bodyColor: 0x2563eb }),
+    buildBusGlb(),
   );
   fs.writeFileSync(
     path.join(OUT_DIR, 'vehicles', 'cargo_truck.glb'),
-    buildVehicle({ name: 'CargoTruck', w: 0.392, bh: 0.28, l: 1.3, cw: 0.36, ch: 0.15, cl: 0.38, cz: 0.42, wr: 0.072, ww: 0.048, ax: 0.38, bodyColor: 0xd97706 }),
+    buildTruckGlb(),
   );
 
   // 3. Sculpted Organic Vegetation (non-spherical multi-fork Ipê & arched-frond Palm)
@@ -1665,44 +1927,198 @@ function generateAllAssets() {
       file: 'padaria.glb',
       name: 'Padaria',
       parts: [
-        { matName: 'mat_pave', color: 0xdad5c8, roughness: 0.88, geoms: [boxMeshData(1.78, 0.02, 1.78, 0, 0.01, 0)] },
-        { matName: 'mat_wall', color: 0xfef3c7, roughness: 0.82, geoms: [boxMeshData(1.3, 0.72, 1.08, 0, 0.38, -0.08)] },
-        { matName: 'mat_awning', color: 0xc2410c, roughness: 0.7, geoms: [boxMeshData(1.24, 0.08, 0.34, 0, 0.48, 0.58)] },
-        { matName: 'mat_door', color: 0x78350f, roughness: 0.62, geoms: [boxMeshData(0.24, 0.38, 0.03, 0.06, 0.21, 0.47)] },
-        { matName: 'mat_glass', color: 0xbae6fd, roughness: 0.15, geoms: [boxMeshData(0.46, 0.24, 0.03, -0.34, 0.26, 0.47)] },
+        { matName: 'mat_pave', color: 0xdad5c8, roughness: 0.88, geoms: [boxMeshData(1.78, 0.025, 1.78, 0, 0.012, 0)] },
+        {
+          matName: 'mat_wall',
+          color: 0xfef3c7,
+          roughness: 0.82,
+          geoms: [
+            boxMeshData(1.32, 0.72, 1.08, 0, 0.38, -0.08),
+            boxMeshData(1.38, 0.07, 1.14, 0, 0.77, -0.08), // Cornice parapet
+          ],
+        },
+        {
+          matName: 'mat_awning',
+          color: 0xc2410c,
+          roughness: 0.7,
+          geoms: [
+            transformGeom(boxMeshData(1.26, 0.06, 0.36), { tx: 0, ty: 0.46, tz: 0.56, rx: 0.18 }),
+            cylinderMeshData(0.22, 0.24, 0.04, 12, -0.44, 0.34, 0.68), // Cafe umbrella canopy matching cafe_${b.id}
+          ],
+        },
+        {
+          matName: 'mat_wood',
+          color: 0x78350f,
+          roughness: 0.62,
+          geoms: [
+            boxMeshData(0.24, 0.38, 0.032, 0.08, 0.21, 0.47), // Front door
+            cylinderMeshData(0.08, 0.08, 0.015, 10, -0.44, 0.14, 0.68), // Cafe bistro table top
+            cylinderMeshData(0.012, 0.014, 0.33, 8, -0.44, 0.18, 0.68), // Umbrella pole
+            boxMeshData(0.055, 0.045, 0.055, -0.56, 0.06, 0.68), // Bistro chair L
+            boxMeshData(0.055, 0.045, 0.055, -0.32, 0.06, 0.68), // Bistro chair R
+            boxMeshData(0.68, 0.10, 0.04, 0, 0.64, 0.475), // Bakery signboard
+          ],
+        },
+        {
+          matName: 'mat_glass',
+          color: 0xbae6fd,
+          roughness: 0.14,
+          metalness: 0.22,
+          geoms: [
+            boxMeshData(0.46, 0.24, 0.03, -0.34, 0.26, 0.47), // Pastry vitrine
+            boxMeshData(0.26, 0.22, 0.03, 0.44, 0.27, 0.47),
+          ],
+        },
+        {
+          matName: 'mat_garden',
+          color: 0x4b7f36,
+          roughness: 0.88,
+          geoms: [
+            sculptedEllipsoidMeshData(0.11, 0.09, 0.11, 5, 7, 0.56, 0.10, 0.62),
+          ],
+        },
       ],
     },
     {
       file: 'mercado.glb',
       name: 'Mercado',
       parts: [
-        { matName: 'mat_pave', color: 0xcbd5e1, roughness: 0.88, geoms: [boxMeshData(1.82, 0.02, 1.82, 0, 0.01, 0)] },
+        { matName: 'mat_pave', color: 0xcbd5e1, roughness: 0.88, geoms: [boxMeshData(1.82, 0.025, 1.82, 0, 0.012, 0)] },
         { matName: 'mat_wall', color: 0xf1f5f9, roughness: 0.78, geoms: [boxMeshData(1.52, 0.84, 1.28, 0, 0.44, -0.08)] },
-        { matName: 'mat_accent', color: 0x15803d, roughness: 0.55, geoms: [boxMeshData(1.56, 0.18, 1.32, 0, 0.9, -0.08)] },
-        { matName: 'mat_door', color: 0x0f172a, roughness: 0.25, geoms: [boxMeshData(0.36, 0.4, 0.04, 0, 0.22, 0.57)] },
-        { matName: 'mat_glass', color: 0x7dd3fc, roughness: 0.14, geoms: [boxMeshData(0.4, 0.28, 0.03, -0.48, 0.28, 0.57), boxMeshData(0.4, 0.28, 0.03, 0.48, 0.28, 0.57)] },
+        {
+          matName: 'mat_accent',
+          color: 0x15803d,
+          roughness: 0.55,
+          geoms: [
+            boxMeshData(1.56, 0.18, 1.32, 0, 0.90, -0.08),
+            boxMeshData(1.48, 0.05, 0.26, 0, 0.48, 0.62), // Entrance canopy
+            boxMeshData(0.16, 0.08, 0.12, -0.60, 0.08, 0.66), // Produce crate L
+            boxMeshData(0.16, 0.08, 0.12, 0.60, 0.08, 0.66), // Produce crate R
+          ],
+        },
+        { matName: 'mat_door', color: 0x0f172a, roughness: 0.25, geoms: [boxMeshData(0.36, 0.40, 0.04, 0, 0.22, 0.57)] },
+        {
+          matName: 'mat_glass',
+          color: 0x7dd3fc,
+          roughness: 0.14,
+          metalness: 0.22,
+          geoms: [
+            boxMeshData(0.40, 0.28, 0.03, -0.48, 0.28, 0.57),
+            boxMeshData(0.40, 0.28, 0.03, 0.48, 0.28, 0.57),
+          ],
+        },
       ],
     },
     {
       file: 'escola.glb',
       name: 'Escola',
       parts: [
-        { matName: 'mat_court', color: 0xd6d3c9, roughness: 0.88, geoms: [boxMeshData(1.84, 0.02, 1.84, 0, 0.01, 0)] },
-        { matName: 'mat_wall', color: 0xfef9e7, roughness: 0.8, geoms: [boxMeshData(1.6, 0.96, 1.38, 0, 0.5, -0.06)] },
-        { matName: 'mat_roof', color: 0x1d4ed8, roughness: 0.6, geoms: [boxMeshData(1.66, 0.14, 1.44, 0, 1.03, -0.06)] },
-        { matName: 'mat_door', color: 0x7c2d12, roughness: 0.65, geoms: [boxMeshData(0.34, 0.42, 0.04, 0, 0.23, 0.64)] },
-        { matName: 'mat_glass', color: 0x93c5fd, roughness: 0.15, geoms: [boxMeshData(0.46, 0.24, 0.03, -0.48, 0.62, 0.64), boxMeshData(0.46, 0.24, 0.03, 0.48, 0.62, 0.64)] },
+        { matName: 'mat_court', color: 0xd6d3c9, roughness: 0.88, geoms: [boxMeshData(1.84, 0.025, 1.84, 0, 0.012, 0)] },
+        {
+          matName: 'mat_wall',
+          color: 0xfef9e7,
+          roughness: 0.8,
+          geoms: [
+            boxMeshData(1.6, 0.96, 1.38, 0, 0.5, -0.06),
+            boxMeshData(0.54, 0.05, 0.26, 0, 0.48, 0.68), // Entrance portico slab
+          ],
+        },
+        {
+          matName: 'mat_roof',
+          color: 0x1d4ed8,
+          roughness: 0.6,
+          geoms: [
+            gablePrismMeshData(1.66, 0.28, 1.44, 0, 0.98, -0.06),
+            boxMeshData(0.28, 0.26, 0.24, 0, 1.24, 0.36), // Clock tower cupola
+          ],
+        },
+        {
+          matName: 'mat_door',
+          color: 0x7c2d12,
+          roughness: 0.65,
+          geoms: [
+            boxMeshData(0.34, 0.42, 0.04, 0, 0.23, 0.64),
+            cylinderMeshData(0.022, 0.026, 0.44, 8, -0.22, 0.24, 0.74),
+            cylinderMeshData(0.022, 0.026, 0.44, 8, 0.22, 0.24, 0.74),
+          ],
+        },
+        {
+          matName: 'mat_glass',
+          color: 0x93c5fd,
+          roughness: 0.15,
+          geoms: [
+            boxMeshData(0.46, 0.24, 0.03, -0.48, 0.62, 0.64),
+            boxMeshData(0.46, 0.24, 0.03, 0.48, 0.62, 0.64),
+            boxMeshData(0.46, 0.20, 0.03, -0.48, 0.28, 0.64),
+            boxMeshData(0.46, 0.20, 0.03, 0.48, 0.28, 0.64),
+          ],
+        },
+        {
+          matName: 'mat_garden',
+          color: 0x4b7f36,
+          roughness: 0.88,
+          geoms: [
+            sculptedEllipsoidMeshData(0.14, 0.10, 0.12, 5, 7, -0.66, 0.11, 0.72),
+            sculptedEllipsoidMeshData(0.14, 0.10, 0.12, 5, 7, 0.66, 0.11, 0.72),
+          ],
+        },
       ],
     },
     {
       file: 'prefeitura.glb',
       name: 'Prefeitura',
       parts: [
-        { matName: 'mat_steps', color: 0xe2e8f0, roughness: 0.8, geoms: [boxMeshData(1.82, 0.05, 1.72, 0, 0.025, 0)] },
-        { matName: 'mat_wall', color: 0xf8fafc, roughness: 0.72, geoms: [boxMeshData(1.52, 1.08, 1.14, 0, 0.59, -0.08)] },
-        { matName: 'mat_columns', color: 0xcbd5e1, roughness: 0.6, geoms: [cylinderMeshData(0.05, 0.055, 0.85, 8, -0.45, 0.48, 0.54), cylinderMeshData(0.05, 0.055, 0.85, 8, -0.18, 0.48, 0.54), cylinderMeshData(0.05, 0.055, 0.85, 8, 0.18, 0.48, 0.54), cylinderMeshData(0.05, 0.055, 0.85, 8, 0.45, 0.48, 0.54)] },
-        { matName: 'mat_dome', color: 0x496b57, roughness: 0.45, metalness: 0.35, geoms: [boxMeshData(1.58, 0.12, 1.24, 0, 1.18, -0.04), sculptedEllipsoidMeshData(0.32, 0.3, 0.32, 8, 10, 0, 1.32, -0.08)] },
-        { matName: 'mat_door', color: 0x334155, roughness: 0.45, geoms: [boxMeshData(0.3, 0.44, 0.04, 0, 0.27, 0.5)] },
+        {
+          matName: 'mat_steps',
+          color: 0xe2e8f0,
+          roughness: 0.8,
+          geoms: [
+            boxMeshData(1.82, 0.05, 1.72, 0, 0.025, 0),
+            boxMeshData(0.96, 0.04, 0.36, 0, 0.07, 0.56), // Grand front stair landing
+          ],
+        },
+        {
+          matName: 'mat_wall',
+          color: 0xf8fafc,
+          roughness: 0.72,
+          geoms: [
+            boxMeshData(1.52, 1.08, 1.14, 0, 0.59, -0.08),
+            gablePrismMeshData(1.14, 0.22, 0.36, 0, 0.98, 0.46), // Classical pediment
+          ],
+        },
+        {
+          matName: 'mat_columns',
+          color: 0xcbd5e1,
+          roughness: 0.6,
+          geoms: [
+            cylinderMeshData(0.048, 0.056, 0.88, 10, -0.46, 0.52, 0.54),
+            cylinderMeshData(0.048, 0.056, 0.88, 10, -0.18, 0.52, 0.54),
+            cylinderMeshData(0.048, 0.056, 0.88, 10, 0.18, 0.52, 0.54),
+            cylinderMeshData(0.048, 0.056, 0.88, 10, 0.46, 0.52, 0.54),
+          ],
+        },
+        {
+          matName: 'mat_dome',
+          color: 0x496b57,
+          roughness: 0.45,
+          metalness: 0.35,
+          geoms: [
+            boxMeshData(1.58, 0.12, 1.24, 0, 1.18, -0.04),
+            cylinderMeshData(0.32, 0.35, 0.14, 14, 0, 1.28, -0.08),
+            sculptedEllipsoidMeshData(0.32, 0.3, 0.32, 8, 12, 0, 1.38, -0.08),
+            cylinderMeshData(0.04, 0.06, 0.14, 8, 0, 1.68, -0.08),
+          ],
+        },
+        { matName: 'mat_door', color: 0x334155, roughness: 0.45, geoms: [boxMeshData(0.32, 0.44, 0.04, 0, 0.30, 0.5)] },
+        {
+          matName: 'mat_glass',
+          color: 0x7dd3fc,
+          roughness: 0.16,
+          geoms: [
+            boxMeshData(0.24, 0.28, 0.03, -0.58, 0.68, 0.5),
+            boxMeshData(0.24, 0.28, 0.03, 0.58, 0.68, 0.5),
+          ],
+        },
       ],
     },
     {
@@ -1710,7 +2126,21 @@ function generateAllAssets() {
       name: 'Praca',
       parts: [
         { matName: 'mat_grass', color: 0x6f9e52, roughness: 0.92, geoms: [boxMeshData(1.88, 0.02, 1.88, 0, 0.01, 0)] },
-        { matName: 'mat_stone', color: 0xd6d3c9, roughness: 0.84, geoms: [cylinderMeshData(0.46, 0.48, 0.03, 16, 0, 0.025, 0), boxMeshData(0.36, 0.026, 1.86, 0, 0.022, 0), boxMeshData(1.86, 0.026, 0.36, 0, 0.022, 0)] },
+        {
+          matName: 'mat_stone',
+          color: 0xd6d3c9,
+          roughness: 0.84,
+          geoms: [
+            cylinderMeshData(0.46, 0.48, 0.03, 16, 0, 0.025, 0),
+            boxMeshData(0.36, 0.026, 1.86, 0, 0.022, 0),
+            boxMeshData(1.86, 0.026, 0.36, 0, 0.022, 0),
+            // Low ornamental corner planter curbs
+            boxMeshData(0.28, 0.055, 0.28, -0.60, 0.04, -0.60),
+            boxMeshData(0.28, 0.055, 0.28, 0.60, 0.04, -0.60),
+            boxMeshData(0.28, 0.055, 0.28, -0.60, 0.04, 0.60),
+            boxMeshData(0.28, 0.055, 0.28, 0.60, 0.04, 0.60),
+          ],
+        },
         { matName: 'mat_fountain', color: 0xe2e8f0, roughness: 0.6, geoms: [cylinderMeshData(0.18, 0.2, 0.14, 14, 0, 0.09, 0), cylinderMeshData(0.04, 0.05, 0.28, 10, 0, 0.22, 0)] },
         { matName: 'mat_water', color: 0x38bdf8, roughness: 0.12, metalness: 0.15, geoms: [cylinderMeshData(0.15, 0.15, 0.04, 14, 0, 0.15, 0)] },
         { matName: 'mat_benches', color: 0x9a6b42, roughness: 0.78, geoms: [boxMeshData(0.24, 0.02, 0.075, 0, 0.074, 0.5), boxMeshData(0.24, 0.05, 0.016, 0, 0.115, 0.535), boxMeshData(0.24, 0.02, 0.075, 0, 0.074, -0.5), boxMeshData(0.24, 0.05, 0.016, 0, 0.115, -0.535), boxMeshData(0.075, 0.02, 0.24, 0.5, 0.074, 0), boxMeshData(0.016, 0.05, 0.24, 0.535, 0.115, 0), boxMeshData(0.075, 0.02, 0.24, -0.5, 0.074, 0), boxMeshData(0.016, 0.05, 0.24, -0.535, 0.115, 0)] },

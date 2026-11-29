@@ -233,6 +233,7 @@ type CharacterVariantKey = 'adult' | 'elder' | 'youth';
 
 interface GlbCharacterRig {
   variant: CharacterVariantKey;
+  citizenId: string;
   group: THREE.Group;
   mixer: THREE.AnimationMixer;
   actions: Partial<Record<CitizenAnimState, THREE.AnimationAction>>;
@@ -241,14 +242,68 @@ interface GlbCharacterRig {
   pantsMat?: THREE.MeshStandardMaterial;
   skinMat?: THREE.MeshStandardMaterial;
   hairMat?: THREE.MeshStandardMaterial;
-  clonedMaterials: THREE.Material[];
+  shoesMat?: THREE.MeshStandardMaterial;
 }
 
 interface GlbVehicleRig {
   kind: 'hatch' | 'sedan' | 'bus' | 'truck';
   group: THREE.Group;
   bodyMat?: THREE.MeshStandardMaterial;
-  clonedMaterials: THREE.Material[];
+}
+
+/**
+ * Builds a normalized [-0.5..0.5]^3 sculpted automotive lower-chassis BufferGeometry
+ * with tapered front hood nose (+Z) and chamfered rocker panels for crisp non-box vehicles.
+ */
+function createSculptedVehicleBodyGeometry(): THREE.BufferGeometry {
+  const geo = new THREE.BoxGeometry(1, 1, 1, 2, 1, 4);
+  const pos = geo.attributes.position as THREE.BufferAttribute;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const z = pos.getZ(i);
+    let nx = x;
+    let ny = y;
+    // Taper front hood slightly downward/inward at +Z
+    if (z > 0.24 && y > 0.1) {
+      ny -= (z - 0.24) * 0.42;
+      nx *= 0.94;
+    }
+    // Slight inward tumblehome along top edge
+    if (y > 0.1) {
+      nx *= 0.95;
+    }
+    // Subtle bumper tuck at extreme front/rear
+    if (Math.abs(z) > 0.45 && y < -0.1) {
+      ny += 0.12;
+    }
+    pos.setXYZ(i, nx, ny, z);
+  }
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Builds a normalized [-0.5..0.5]^3 sloped-windshield cabin BufferGeometry.
+ */
+function createSlopedCabinGeometry(): THREE.BufferGeometry {
+  const geo = new THREE.BoxGeometry(1, 1, 1, 1, 1, 2);
+  const pos = geo.attributes.position as THREE.BufferAttribute;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const z = pos.getZ(i);
+    let nx = x;
+    let nz = z;
+    if (y > 0.1) {
+      nx *= 0.86;
+      if (z > 0.2) nz *= 0.72;
+      if (z < -0.2) nz *= 0.78;
+    }
+    pos.setXYZ(i, nx, y, nz);
+  }
+  geo.computeVertexNormals();
+  return geo;
 }
 
 function hashStr(s: string): number {
@@ -408,10 +463,14 @@ export function createTrafficAndCitizenSystem(
   const maxDetailedCitizens = isSoftwareGl ? 24 : 44;
   const maxFarCitizens = 120;
 
-  // --- 1. Multi-Part Instanced Vehicles + Traffic Signals ---
+  // --- 1. Multi-Part Sculpted Instanced Vehicles + Traffic Signals ---
   const unitBox = new THREE.BoxGeometry(1, 1, 1);
-  const wheelGeo = new THREE.CylinderGeometry(1, 1, 1, 10);
+  const sculptedBodyGeo = createSculptedVehicleBodyGeometry();
+  const slopedCabGeo = createSlopedCabinGeometry();
+  const wheelGeo = new THREE.CylinderGeometry(1, 1, 1, 12);
   wheelGeo.rotateZ(Math.PI / 2);
+  const rimGeo = new THREE.CylinderGeometry(0.56, 0.56, 1.05, 10);
+  rimGeo.rotateZ(Math.PI / 2);
 
   const carPaintMat = new THREE.MeshPhysicalMaterial({
     color: 0xffffff,
@@ -429,6 +488,11 @@ export function createTrafficAndCitizenSystem(
     color: 0x18181b,
     roughness: 0.88,
     metalness: 0.08,
+  });
+  const rimMat = new THREE.MeshStandardMaterial({
+    color: 0xcbd5e1,
+    roughness: 0.28,
+    metalness: 0.78,
   });
   const headlightMat = new THREE.MeshStandardMaterial({
     color: 0xfef9c3,
@@ -459,9 +523,10 @@ export function createTrafficAndCitizenSystem(
     roughness: 0.2,
   });
 
-  const bodyInst = new THREE.InstancedMesh(unitBox, carPaintMat, maxVehicles);
-  const cabInst = new THREE.InstancedMesh(unitBox, cabinGlassMat, maxVehicles);
+  const bodyInst = new THREE.InstancedMesh(sculptedBodyGeo, carPaintMat, maxVehicles);
+  const cabInst = new THREE.InstancedMesh(slopedCabGeo, cabinGlassMat, maxVehicles);
   const wheelInst = new THREE.InstancedMesh(wheelGeo, tireMat, maxVehicles * 4);
+  const rimInst = new THREE.InstancedMesh(rimGeo, rimMat, maxVehicles * 4);
   const headLightInst = new THREE.InstancedMesh(unitBox, headlightMat, maxVehicles * 2);
   const tailLightInst = new THREE.InstancedMesh(unitBox, taillightMat, maxVehicles * 2);
   const beaconInst = new THREE.InstancedMesh(unitBox, beaconMat, maxVehicles);
@@ -474,6 +539,7 @@ export function createTrafficAndCitizenSystem(
     bodyInst,
     cabInst,
     wheelInst,
+    rimInst,
     headLightInst,
     tailLightInst,
     beaconInst,
@@ -508,31 +574,30 @@ export function createTrafficAndCitizenSystem(
   scene.add(glbVehGroup);
 
   const createGlbCharacterRig = (variant: CharacterVariantKey, tpl: LoadedGltfAsset): GlbCharacterRig => {
-    const cloned = cloneGltfAsset(tpl);
-    const clonedMaterials: THREE.Material[] = [];
+    const cloned = cloneGltfAsset(tpl, {
+      cloneMaterials: true,
+      tracker: assetManager?.resourceTracker,
+    });
     let shirtMat: THREE.MeshStandardMaterial | undefined;
     let pantsMat: THREE.MeshStandardMaterial | undefined;
     let skinMat: THREE.MeshStandardMaterial | undefined;
     let hairMat: THREE.MeshStandardMaterial | undefined;
+    let shoesMat: THREE.MeshStandardMaterial | undefined;
 
     cloned.scene.traverse((obj) => {
       if ((obj as THREE.Mesh).isMesh) {
         const mesh = obj as THREE.Mesh;
         mesh.castShadow = !isSoftwareGl;
         mesh.receiveShadow = true;
-        const cloneMat = (m: THREE.Material) => {
-          const cm = m.clone() as THREE.MeshStandardMaterial;
-          clonedMaterials.push(cm);
-          if (cm.name === 'mat_shirt') shirtMat = cm;
-          else if (cm.name === 'mat_pants') pantsMat = cm;
-          else if (cm.name === 'mat_skin') skinMat = cm;
-          else if (cm.name === 'mat_hair') hairMat = cm;
-          return cm;
-        };
-        if (Array.isArray(mesh.material)) {
-          mesh.material = mesh.material.map(cloneMat);
-        } else if (mesh.material) {
-          mesh.material = cloneMat(mesh.material);
+        const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+        for (const m of mats) {
+          const sm = m as THREE.MeshStandardMaterial;
+          if (!sm) continue;
+          if (sm.name === 'mat_shirt') shirtMat = sm;
+          else if (sm.name === 'mat_pants') pantsMat = sm;
+          else if (sm.name === 'mat_skin') skinMat = sm;
+          else if (sm.name === 'mat_hair') hairMat = sm;
+          else if (sm.name === 'mat_shoes') shoesMat = sm;
         }
       }
     });
@@ -557,6 +622,7 @@ export function createTrafficAndCitizenSystem(
 
     return {
       variant,
+      citizenId: '',
       group: cloned.scene,
       mixer,
       actions,
@@ -565,7 +631,7 @@ export function createTrafficAndCitizenSystem(
       pantsMat,
       skinMat,
       hairMat,
-      clonedMaterials,
+      shoesMat,
     };
   };
 
@@ -573,8 +639,10 @@ export function createTrafficAndCitizenSystem(
     kind: 'hatch' | 'sedan' | 'bus' | 'truck',
     tpl: LoadedGltfAsset,
   ): GlbVehicleRig => {
-    const cloned = cloneGltfAsset(tpl);
-    const clonedMaterials: THREE.Material[] = [];
+    const cloned = cloneGltfAsset(tpl, {
+      cloneMaterials: true,
+      tracker: assetManager?.resourceTracker,
+    });
     let bodyMat: THREE.MeshStandardMaterial | undefined;
 
     cloned.scene.traverse((obj) => {
@@ -582,16 +650,10 @@ export function createTrafficAndCitizenSystem(
         const mesh = obj as THREE.Mesh;
         mesh.castShadow = !isSoftwareGl;
         mesh.receiveShadow = true;
-        const cloneMat = (m: THREE.Material) => {
-          const cm = m.clone() as THREE.MeshStandardMaterial;
-          clonedMaterials.push(cm);
-          if (cm.name === 'mat_body') bodyMat = cm;
-          return cm;
-        };
-        if (Array.isArray(mesh.material)) {
-          mesh.material = mesh.material.map(cloneMat);
-        } else if (mesh.material) {
-          mesh.material = cloneMat(mesh.material);
+        const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+        for (const m of mats) {
+          const sm = m as THREE.MeshStandardMaterial;
+          if (sm?.name === 'mat_body') bodyMat = sm;
         }
       }
     });
@@ -601,7 +663,6 @@ export function createTrafficAndCitizenSystem(
       kind,
       group: cloned.scene,
       bodyMat,
-      clonedMaterials,
     };
   };
 
@@ -610,9 +671,12 @@ export function createTrafficAndCitizenSystem(
       const url = LOCAL_ASSET_MANIFEST.characters[variant];
       if (assetManager.hasRegisteredAsset(url)) {
         void assetManager.loadGltf(`char_${variant}`, url).then((loaded) => {
-          if (loaded && !systemDisposed) {
-            glbCharTemplates[variant] = loaded;
+          if (!loaded) return;
+          if (systemDisposed) {
+            assetManager.releaseInstance(loaded.scene);
+            return;
           }
+          glbCharTemplates[variant] = loaded;
         });
       }
     });
@@ -620,9 +684,12 @@ export function createTrafficAndCitizenSystem(
       const url = LOCAL_ASSET_MANIFEST.vehicles[vk];
       if (assetManager.hasRegisteredAsset(url)) {
         void assetManager.loadGltf(`veh_${vk}`, url).then((loaded) => {
-          if (loaded && !systemDisposed) {
-            glbVehTemplates[vk] = loaded;
+          if (!loaded) return;
+          if (systemDisposed) {
+            assetManager.releaseInstance(loaded.scene);
+            return;
           }
+          glbVehTemplates[vk] = loaded;
         });
       }
     });
@@ -987,7 +1054,7 @@ export function createTrafficAndCitizenSystem(
       cabInst.setMatrixAt(instBodyCount, _dummy.matrix);
       instBodyCount++;
 
-      // 4 Wheels rotating cleanly with traveled distance
+      // 4 Wheels + alloy rims rotating cleanly with traveled distance
       const wxOff = spec.bodyW * 0.48;
       const wzOff = spec.axleSpread;
       const wheelOffsets: [number, number][] = [
@@ -1003,7 +1070,9 @@ export function createTrafficAndCitizenSystem(
         _dummy.rotation.set(wheelRotX, interpYaw, 0);
         _dummy.scale.set(spec.wheelW, spec.wheelR, spec.wheelR);
         _dummy.updateMatrix();
-        wheelInst.setMatrixAt(wheelCount++, _dummy.matrix);
+        wheelInst.setMatrixAt(wheelCount, _dummy.matrix);
+        rimInst.setMatrixAt(wheelCount, _dummy.matrix);
+        wheelCount++;
       }
 
       // Headlights & Taillights
@@ -1045,6 +1114,7 @@ export function createTrafficAndCitizenSystem(
     bodyInst.count = instBodyCount;
     cabInst.count = instBodyCount;
     wheelInst.count = wheelCount;
+    rimInst.count = wheelCount;
     headLightInst.count = hlCount;
     tailLightInst.count = tlCount;
     beaconInst.count = beaconCount;
@@ -1053,6 +1123,7 @@ export function createTrafficAndCitizenSystem(
     if (bodyInst.instanceColor) bodyInst.instanceColor.needsUpdate = true;
     cabInst.instanceMatrix.needsUpdate = true;
     wheelInst.instanceMatrix.needsUpdate = true;
+    rimInst.instanceMatrix.needsUpdate = true;
     headLightInst.instanceMatrix.needsUpdate = true;
     tailLightInst.instanceMatrix.needsUpdate = true;
     beaconInst.instanceMatrix.needsUpdate = true;
@@ -1121,6 +1192,16 @@ export function createTrafficAndCitizenSystem(
       const totalDetailedUsed =
         nearProcIdx + usedGlbChar.adult + usedGlbChar.elder + usedGlbChar.youth;
 
+      const app = cit.appearance;
+      const pantsHex = app?.pantsColor ?? PANTS_TONES[Math.abs(seed) % PANTS_TONES.length];
+      const skinHex = app?.skinColor ?? SKIN_TONES[Math.abs(seed >> 3) % SKIN_TONES.length];
+      const hairHex = app?.hairColor ?? HAIR_TONES[Math.abs(seed >> 6) % HAIR_TONES.length];
+      const shoesHex = app?.shoesColor ?? 0x1e293b;
+      const persistedShirtHex =
+        cit.behaviorState === 'Protesting' || cit.state === 'protesting'
+          ? 0xef4444
+          : app?.shirtColor ?? shirtHex;
+
       if (camDist <= detailDistance && totalDetailedUsed < maxDetailedCitizens) {
         if (glbTpl) {
           const pool = glbCharPools[variantKey];
@@ -1129,12 +1210,19 @@ export function createTrafficAndCitizenSystem(
             pool[idx] = createGlbCharacterRig(variantKey, glbTpl);
           }
           const grig = pool[idx];
+          const identityChanged = grig.citizenId !== cit.id;
+          grig.citizenId = cit.id;
           grig.group.visible = true;
           grig.group.position.set(wx, groundY + sitElevation, wz);
           grig.group.rotation.y = renderYaw;
-          grig.group.scale.setScalar(heightScale);
+          grig.group.scale.setScalar(heightScale * (app?.heightScale ?? 1.0));
 
-          if (grig.activeState !== desiredAnim) {
+          if (identityChanged) {
+            grig.mixer.stopAllAction();
+            const targetAct = grig.actions[desiredAnim] ?? grig.actions.Idle;
+            targetAct?.reset().setEffectiveTimeScale(1).setEffectiveWeight(1).play();
+            grig.activeState = desiredAnim;
+          } else if (grig.activeState !== desiredAnim) {
             const prevAction = grig.actions[grig.activeState];
             const nextAction = grig.actions[desiredAnim] ?? grig.actions.Idle;
             if (nextAction) {
@@ -1151,20 +1239,25 @@ export function createTrafficAndCitizenSystem(
             grig.mixer.update(dt * speedRatio);
           }
 
-          grig.shirtMat?.color.setHex(shirtHex);
-          grig.pantsMat?.color.setHex(PANTS_TONES[Math.abs(seed) % PANTS_TONES.length]);
-          grig.skinMat?.color.setHex(SKIN_TONES[Math.abs(seed >> 3) % SKIN_TONES.length]);
-          if (variantKey !== 'elder') {
-            grig.hairMat?.color.setHex(HAIR_TONES[Math.abs(seed >> 6) % HAIR_TONES.length]);
-          }
+          grig.shirtMat?.color.setHex(persistedShirtHex);
+          grig.pantsMat?.color.setHex(pantsHex);
+          grig.skinMat?.color.setHex(skinHex);
+          grig.hairMat?.color.setHex(hairHex);
+          grig.shoesMat?.color.setHex(shoesHex);
         } else {
           const rig = humanPool[nearProcIdx++];
+          const identityChanged = rig.citizenId !== cit.id;
+          rig.citizenId = cit.id;
           rig.group.visible = true;
           rig.group.position.set(wx, groundY + sitElevation, wz);
           rig.group.rotation.y = renderYaw;
-          rig.group.scale.setScalar(targetHeightU / 0.475);
+          rig.group.scale.setScalar((targetHeightU / 0.475) * (app?.heightScale ?? 1.0));
 
-          if (rig.activeState !== desiredAnim) {
+          if (identityChanged) {
+            rig.mixer.stopAllAction();
+            rig.actions[desiredAnim]?.reset().setEffectiveTimeScale(1).setEffectiveWeight(1).play();
+            rig.activeState = desiredAnim;
+          } else if (rig.activeState !== desiredAnim) {
             const prevAction = rig.actions[rig.activeState];
             const nextAction = rig.actions[desiredAnim];
             if (nextAction) {
@@ -1181,26 +1274,21 @@ export function createTrafficAndCitizenSystem(
             rig.mixer.update(dt * speedRatio);
           }
 
-          const hairVariant = Math.abs(seed) % 4;
-          rig.hairMesh.visible = hairVariant !== 3;
-          rig.bunMesh.visible = hairVariant === 1;
-          const hasHat = hairVariant === 2 || hairVariant === 3;
+          const style = app?.hairStyle;
+          rig.hairMesh.visible = style ? style !== 'careca' : Math.abs(seed) % 4 !== 3;
+          rig.bunMesh.visible = style ? style === 'coque' : Math.abs(seed) % 4 === 1;
+          const hasHat = style === 'careca' && Math.abs(seed) % 2 === 0;
           rig.hatBrimMesh.visible = hasHat;
           rig.hatCrownMesh.visible = hasHat;
-          rig.backpackMesh.visible = cit.age <= 22 || (Math.abs(seed >> 4) % 5 === 0);
+          rig.backpackMesh.visible =
+            app?.outfitStyle === 'esportivo' || cit.age <= 22 || (Math.abs(seed >> 4) % 5 === 0);
 
-          (rig.torsoMesh.material as THREE.MeshStandardMaterial).color.setHex(shirtHex);
-          (rig.leftArmMesh.material as THREE.MeshStandardMaterial).color.setHex(shirtHex);
-          (rig.rightArmMesh.material as THREE.MeshStandardMaterial).color.setHex(shirtHex);
-          (rig.leftLegMesh.material as THREE.MeshStandardMaterial).color.setHex(
-            PANTS_TONES[Math.abs(seed) % PANTS_TONES.length],
-          );
-          (rig.headMesh.material as THREE.MeshStandardMaterial).color.setHex(
-            SKIN_TONES[Math.abs(seed >> 3) % SKIN_TONES.length],
-          );
-          (rig.hairMesh.material as THREE.MeshStandardMaterial).color.setHex(
-            HAIR_TONES[Math.abs(seed >> 6) % HAIR_TONES.length],
-          );
+          (rig.torsoMesh.material as THREE.MeshStandardMaterial).color.setHex(persistedShirtHex);
+          (rig.leftArmMesh.material as THREE.MeshStandardMaterial).color.setHex(persistedShirtHex);
+          (rig.rightArmMesh.material as THREE.MeshStandardMaterial).color.setHex(persistedShirtHex);
+          (rig.leftLegMesh.material as THREE.MeshStandardMaterial).color.setHex(pantsHex);
+          (rig.headMesh.material as THREE.MeshStandardMaterial).color.setHex(skinHex);
+          (rig.hairMesh.material as THREE.MeshStandardMaterial).color.setHex(hairHex);
           rig.hatMat.color.setHex(HAT_TONES[Math.abs(seed >> 9) % HAT_TONES.length]);
           rig.backpackMat.color.setHex(BACKPACK_TONES[Math.abs(seed >> 11) % BACKPACK_TONES.length]);
         }
@@ -1275,6 +1363,7 @@ export function createTrafficAndCitizenSystem(
         bodyInst,
         cabInst,
         wheelInst,
+        rimInst,
         headLightInst,
         tailLightInst,
         beaconInst,
@@ -1293,13 +1382,17 @@ export function createTrafficAndCitizenSystem(
       (['adult', 'elder', 'youth'] as CharacterVariantKey[]).forEach((vk) => {
         glbCharPools[vk].forEach((grig) => {
           grig.mixer.stopAllAction();
-          grig.clonedMaterials.forEach((m) => m.dispose());
+          assetManager?.releaseInstance(grig.group);
         });
+        const tpl = glbCharTemplates[vk];
+        if (tpl) assetManager?.releaseInstance(tpl.scene);
       });
       (['hatch', 'sedan', 'bus', 'truck'] as const).forEach((vk) => {
         glbVehPools[vk].forEach((vr) => {
-          vr.clonedMaterials.forEach((m) => m.dispose());
+          assetManager?.releaseInstance(vr.group);
         });
+        const tpl = glbVehTemplates[vk];
+        if (tpl) assetManager?.releaseInstance(tpl.scene);
       });
 
       humanPool.forEach((rig) => {
@@ -1312,7 +1405,10 @@ export function createTrafficAndCitizenSystem(
         rig.backpackMat.dispose();
       });
       unitBox.dispose();
+      sculptedBodyGeo.dispose();
+      slopedCabGeo.dispose();
       wheelGeo.dispose();
+      rimGeo.dispose();
       limbSegGeo.dispose();
       armSegGeo.dispose();
       shoeGeo.dispose();
@@ -1330,6 +1426,7 @@ export function createTrafficAndCitizenSystem(
       carPaintMat.dispose();
       cabinGlassMat.dispose();
       tireMat.dispose();
+      rimMat.dispose();
       headlightMat.dispose();
       taillightMat.dispose();
       beaconMat.dispose();

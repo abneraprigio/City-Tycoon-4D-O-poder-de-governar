@@ -1,5 +1,6 @@
 import { BUILDING_CATALOG, CitizenAgent, TileData, Workplace } from '../../types/game';
 import { tileKey } from '../navigation/obstacleSystem';
+import { recordCitizenLifeEvent } from './citizenHistory';
 
 function getRequiredEducation(type: string): 'Básico' | 'Médio' | 'Superior' {
   if (
@@ -37,7 +38,12 @@ export function getWorkplaceSlotCapacity(tile: TileData): number {
  * Reconciles Workplaces with active buildings and strictly bounds assigned workers
  * to available slots. Automatically lays off workers when a building closes or is demolished.
  */
-export function reconcileWorkplaces(tiles: TileData[], citizens: CitizenAgent[]): Workplace[] {
+export function reconcileWorkplaces(
+  tiles: TileData[],
+  citizens: CitizenAgent[],
+  day = 1,
+  year = 1,
+): Workplace[] {
   const workplaces = new Map<string, Workplace>();
 
   for (const tile of tiles) {
@@ -74,9 +80,12 @@ export function reconcileWorkplaces(tiles: TileData[], citizens: CitizenAgent[])
       c.employedAtName = null;
       c.income = 0;
       c.jobSatisfaction = 25;
-      if (c.history) {
-        c.history = [...c.history.slice(-7), 'Perdeu o vínculo de trabalho após fechamento do local.'];
-      }
+      recordCitizenLifeEvent(c, {
+        day,
+        year,
+        category: 'trabalho',
+        text: 'Perdeu o vínculo de trabalho após fechamento do local.',
+      });
       continue;
     }
     wp.workerIds.push(c.id);
@@ -112,9 +121,12 @@ export function reconcileWorkplaces(tiles: TileData[], citizens: CitizenAgent[])
       c.income = bestWp.averageWage;
       c.jobSatisfaction = 72;
       c.needs.job = 86;
-      if (c.history) {
-        c.history = [...c.history.slice(-7), `Contratado(a) em ${bestWp.name}.`];
-      }
+      recordCitizenLifeEvent(c, {
+        day,
+        year,
+        category: 'trabalho',
+        text: `Contratado(a) em ${bestWp.name}.`,
+      });
     }
   }
 

@@ -234,7 +234,20 @@ export function stepTrafficEngine(
     v.braking = mustStopSignal || mustYieldPed || mustBrakeAhead;
 
     const roadLimit = nextNode?.speedLimit ?? WORLD_SCALE.vehicleSpeedsTile.ruaLimit;
-    const targetSpeed = v.braking ? 0 : Math.min(v.maxSpeed, roadLimit);
+    let cornerFactor = 1.0;
+    const nextWp = v.path[v.pathIndex + 1];
+    if (nextWp && distToWp < 0.62) {
+      const ndx = nextWp.x - wp.x;
+      const ndz = nextWp.z - wp.z;
+      const nLen = Math.hypot(ndx, ndz);
+      if (nLen > 0.01) {
+        const dot = (dirX * ndx + dirZ * ndz) / nLen;
+        if (dot < 0.7) {
+          cornerFactor = 0.56;
+        }
+      }
+    }
+    const targetSpeed = v.braking ? 0 : Math.min(v.maxSpeed, roadLimit) * cornerFactor;
 
     const accel = v.braking ? 1.85 : 0.95;
     if (v.speed < targetSpeed) {
@@ -253,8 +266,12 @@ export function stepTrafficEngine(
     v.x += dirX * moveStep;
     v.z += dirZ * moveStep;
 
-    const desiredYaw = Math.atan2(dirX, dirZ);
-    v.yaw = lerpAngle(v.yaw, desiredYaw, physicalDt * 7.5);
+    let desiredYaw = Math.atan2(dirX, dirZ);
+    if (nextWp && distToWp < 0.28) {
+      const nextYaw = Math.atan2(nextWp.x - wp.x, nextWp.z - wp.z);
+      desiredYaw = lerpAngle(desiredYaw, nextYaw, 0.35 * (1 - distToWp / 0.28));
+    }
+    v.yaw = lerpAngle(v.yaw, desiredYaw, physicalDt * 8.5);
 
     surviving.push(v);
   }

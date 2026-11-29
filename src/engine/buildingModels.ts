@@ -846,10 +846,13 @@ export function buildProceduralBuildingMesh(
       addPart(g, _gable1, mats.terracottaRoofMat, 0, 0.08 + h, -0.08, 1.42, 0.32, 1.18);
       addPart(g, _cyl1, mats.brickMat, -0.4, 0.08 + h + 0.24, -0.32, 0.11, 0.38, 0.11);
 
-      // Sidewalk café bistro table & umbrella on front terrace
+      // Sidewalk café bistro table, chairs, planter & umbrella on front terrace
       addPart(g, _cyl1, mats.woodMat, -0.44, 0.14, 0.68, 0.13, 0.025, 0.13);
       addPart(g, _cyl1, mats.metalSteelMat, -0.44, 0.22, 0.68, 0.022, 0.28, 0.022);
       addPart(g, _coneRound, mats.redAccentMat, -0.44, 0.38, 0.68, 0.22, 0.11, 0.22);
+      addPart(g, _box1, mats.woodMat, -0.57, 0.08, 0.68, 0.06, 0.06, 0.06);
+      addPart(g, _box1, mats.woodMat, -0.31, 0.08, 0.68, 0.06, 0.06, 0.06);
+      addHedgeAndFlowerbed(g, mats, 0.56, 0.05, 0.64, 0.22, 0.12, true);
       break;
     }
 
@@ -858,8 +861,11 @@ export function buildProceduralBuildingMesh(
       addPart(g, _box1, mats.darkConcreteMat, 0, 0.04, 0, 1.82, 0.08, 1.82); // Parking apron
       addPart(g, _box1, wallMat, 0, 0.08 + h / 2, -0.08, 1.54, h, 1.28);
       addPart(g, _box1, mats.blueAccentMat, 0, 0.08 + h + 0.09, -0.08, 1.6, 0.16, 1.36);
+      addPart(g, _box1, mats.emeraldAccentMat, 0, 0.48, 0.62, 1.48, 0.05, 0.24);
       addPart(g, _box1, mats.glassMat, 0, 0.36, 0.58, 1.14, 0.46, 0.08);
       addPart(g, _box1, mats.amberAccentMat, 0, 0.72, 0.6, 0.92, 0.14, 0.06);
+      addPart(g, _box1, mats.woodMat, -0.6, 0.1, 0.66, 0.18, 0.09, 0.12);
+      addPart(g, _box1, mats.amberAccentMat, 0.6, 0.1, 0.66, 0.18, 0.09, 0.12);
       addPart(g, _box1, mats.metalSteelMat, -0.58, 0.26, -0.68, 0.34, 0.34, 0.2); // Loading dock
       break;
     }
@@ -968,8 +974,10 @@ export function buildProceduralBuildingMesh(
       addPart(g, _box1, winMat, 0, 0.08 + h / 2, -0.46, 0.74, h, 0.48);
       addPart(g, _gable1, mats.terracottaRoofMat, -0.5, 0.08 + h, 0, 0.58, 0.24, 1.46);
       addPart(g, _gable1, mats.terracottaRoofMat, 0.5, 0.08 + h, 0, 0.58, 0.24, 1.46);
-      // School quadra poliesportiva
+      // School quadra poliesportiva & entrance garden
       addPart(g, _box1, mats.blueAccentMat, 0, 0.09, 0.26, 0.48, 0.03, 0.68);
+      addHedgeAndFlowerbed(g, mats, -0.54, 0.05, 0.78, 0.32, 0.12, true);
+      addHedgeAndFlowerbed(g, mats, 0.54, 0.05, 0.78, 0.32, 0.12, true);
       break;
     }
 

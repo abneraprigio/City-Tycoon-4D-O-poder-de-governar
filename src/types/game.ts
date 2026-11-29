@@ -205,6 +205,61 @@ export interface PathPoint {
   z: number;
 }
 
+export type CitizenSkinToneId = 'claro' | 'oliva' | 'pardo' | 'escuro';
+export type CitizenHairStyleId = 'curto' | 'medio' | 'coque' | 'cacheado' | 'careca';
+export type CitizenOutfitStyleId = 'casual' | 'social' | 'esportivo' | 'uniforme';
+
+export interface CitizenAppearance {
+  skinTone: CitizenSkinToneId;
+  skinColor: number;
+  hairStyle: CitizenHairStyleId;
+  hairColor: number;
+  shirtColor: number;
+  pantsColor: number;
+  shoesColor: number;
+  outfitStyle: CitizenOutfitStyleId;
+  heightScale: number;
+  ageVariant: 'youth' | 'adult' | 'elder';
+}
+
+export type CitizenLifeEventCategory =
+  | 'moradia'
+  | 'trabalho'
+  | 'saude'
+  | 'educacao'
+  | 'social'
+  | 'cidade'
+  | 'economia';
+
+export interface CitizenLifeEvent {
+  day: number;
+  month?: number;
+  year: number;
+  category: CitizenLifeEventCategory;
+  text: string;
+}
+
+export type SocialInteractionKind =
+  | 'greeting'
+  | 'conversation'
+  | 'group_walk'
+  | 'plaza_rest'
+  | 'cafe_hangout'
+  | 'waiting_friend';
+
+export interface SocialInteraction {
+  id: string;
+  kind: SocialInteractionKind;
+  participantIds: string[];
+  x: number;
+  z: number;
+  remainingHours: number;
+  targetDurationHours: number;
+  animState: CitizenAnimState;
+  purpose: string;
+  venueBuildingId?: string | null;
+}
+
 export interface CitizenAgent {
   id: string;
   name: string;
@@ -277,6 +332,11 @@ export interface CitizenAgent {
   occupiedSpotId?: string | null;
   sittingYaw?: number;
   appearanceSeed?: number;
+  // Living Neighborhood — Persistent identity, life history & social interactions
+  appearance?: CitizenAppearance;
+  lifeEvents?: CitizenLifeEvent[];
+  socialInteractionId?: string | null;
+  socialRole?: 'initiator' | 'partner' | null;
   // Quality & Natural Life — Render interpolation & explicit bench FSM phase
   prevX?: number;
   prevZ?: number;
@@ -578,6 +638,30 @@ export interface DecisionLogEntry {
   day: number;
   year: number;
   text: string;
+}
+
+export type MayorObjectiveCategory =
+  | 'housing'
+  | 'jobs'
+  | 'health'
+  | 'education'
+  | 'leisure'
+  | 'infrastructure'
+  | 'economy';
+
+export interface MayorObjective {
+  id: string;
+  title: string;
+  motivation: string;
+  category: MayorObjectiveCategory;
+  initialValue: number;
+  currentValue: number;
+  targetValue: number;
+  progress: number; // 0..100
+  estimatedCost: number;
+  consequences: string;
+  completed: boolean;
+  rewardClaimed?: boolean;
 }
 
 export type EndGameOutcome = 'election_loss' | 'impeached' | 'resigned' | 'collapsed';

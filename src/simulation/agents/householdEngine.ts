@@ -1,5 +1,6 @@
 import { BUILDING_CATALOG, CitizenAgent, Household, TileData } from '../../types/game';
 import { tileKey } from '../navigation/obstacleSystem';
+import { recordCitizenLifeEvent } from './citizenHistory';
 
 const SURNAMES = [
   'Silva',
@@ -39,6 +40,8 @@ export function reconcileHouseholds(
   tiles: TileData[],
   citizens: CitizenAgent[],
   existingHouseholds: Household[],
+  day = 1,
+  year = 1,
 ): Household[] {
   const residences = new Map<string, { tile: TileData; cap: number; currentIds: string[] }>();
 
@@ -51,6 +54,7 @@ export function reconcileHouseholds(
 
   // First pass: validate existing citizen -> residence links strictly
   for (const c of citizens) {
+    const hadPreviousResidence = Boolean(c.residenceBuildingId);
     let validRes = c.residenceBuildingId ? residences.get(c.residenceBuildingId) : undefined;
     if (!validRes && c.homeTileKey) {
       for (const entry of residences.values()) {
@@ -69,6 +73,14 @@ export function reconcileHouseholds(
       c.residenceBuildingId = null;
       c.homeTileKey = null;
       c.householdId = null;
+      if (hadPreviousResidence) {
+        recordCitizenLifeEvent(c, {
+          day,
+          year,
+          category: 'moradia',
+          text: 'Perdeu moradia após demolição ou redução de vagas.',
+        });
+      }
     }
   }
 
@@ -81,6 +93,12 @@ export function reconcileHouseholds(
         c.residenceBuildingId = bId;
         c.homeTileKey = tileKey(res.tile.x, res.tile.z);
         c.needs.housing = Math.max(c.needs.housing, 72);
+        recordCitizenLifeEvent(c, {
+          day,
+          year,
+          category: 'moradia',
+          text: 'Mudou-se para nova moradia no bairro.',
+        });
         break;
       }
     }

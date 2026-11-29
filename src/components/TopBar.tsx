@@ -31,7 +31,7 @@ const CAMERA_PRESETS: { id: CameraPresetId; label: string; title: string }[] = [
   { id: 'aerial', label: 'Aéreo', title: 'Visão Aérea Estratégica' },
   { id: 'neighborhood', label: 'Bairro', title: 'Enquadramento de Bairro' },
   { id: 'close', label: 'Próxima', title: 'Aproximação de Rua (Modo Drone)' },
-  { id: 'contemplative', label: 'Contemp.', title: 'Ângulo Panorâmico Contemplativo' },
+  { id: 'contemplative', label: 'Contemp.', title: 'Tour Contemplativo pelo Bairro' },
 ];
 
 export const TopBar: React.FC = () => {

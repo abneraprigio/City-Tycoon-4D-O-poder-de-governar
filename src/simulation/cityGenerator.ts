@@ -15,6 +15,7 @@ import {
 } from '../types/game';
 import { computeBuildingAccess, computeFacingRoadRotation } from './navigation/obstacleSystem';
 import { assignPersonality, assignScheduleProfile } from './agents/citizenSchedule';
+import { buildCitizenAppearance, recordCitizenLifeEvent } from './agents/citizenHistory';
 import { inferBuildingZone } from './urban/zoningEngine';
 
 const FIRST_NAMES = [
@@ -119,10 +120,37 @@ export function createCitizenAgent(
     currentSpeed: 0,
     decisionCooldown: (index % 5) * 0.12,
     appearanceSeed: index * 7919 + 17,
-    history: ['Morador(a) fundador(a) de Nova Aurora.'],
+    history: [],
+    lifeEvents: [],
   };
 
   baseAgent.scheduleProfile = assignScheduleProfile(baseAgent, index);
+  baseAgent.appearance = buildCitizenAppearance(baseAgent, index);
+  recordCitizenLifeEvent(baseAgent, {
+    day: 1,
+    month: 1,
+    year: 1,
+    category: 'cidade',
+    text: 'Morador(a) fundador(a) de Nova Aurora.',
+  });
+  if (homeTileKey) {
+    recordCitizenLifeEvent(baseAgent, {
+      day: 1,
+      month: 1,
+      year: 1,
+      category: 'moradia',
+      text: 'Estabeleceu residência inicial no Bairro Piloto.',
+    });
+  }
+  if (effectiveWorkName) {
+    recordCitizenLifeEvent(baseAgent, {
+      day: 1,
+      month: 1,
+      year: 1,
+      category: 'trabalho',
+      text: `Iniciou atividades em ${effectiveWorkName}.`,
+    });
+  }
   return baseAgent;
 }
 

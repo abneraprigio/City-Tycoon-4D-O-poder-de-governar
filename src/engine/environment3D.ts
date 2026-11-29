@@ -482,9 +482,15 @@ export function createNaturalEnvironment(
     const ipeUrl = LOCAL_ASSET_MANIFEST.vegetation.ipe;
     if (assetManager.hasRegisteredAsset(ipeUrl)) {
       void assetManager.loadGltf('veg_ipe', ipeUrl).then((loaded) => {
-        if (!loaded || envDisposed) return;
+        if (!loaded) return;
         const barkG = extractFirstMeshGeoByMatName(loaded.scene, 'mat_bark');
         const canopyG = extractFirstMeshGeoByMatName(loaded.scene, 'mat_canopy');
+        assetManager.releaseInstance(loaded.scene);
+        if (envDisposed) {
+          barkG?.dispose();
+          canopyG?.dispose();
+          return;
+        }
         if (barkG && canopyG) {
           trunkGeo.dispose();
           crownGeoA.dispose();
@@ -504,9 +510,15 @@ export function createNaturalEnvironment(
     const palmUrl = LOCAL_ASSET_MANIFEST.vegetation.palm;
     if (assetManager.hasRegisteredAsset(palmUrl)) {
       void assetManager.loadGltf('veg_palm', palmUrl).then((loaded) => {
-        if (!loaded || envDisposed) return;
+        if (!loaded) return;
         const pTrunkG = extractFirstMeshGeoByMatName(loaded.scene, 'mat_palm_trunk');
         const pFrondG = extractFirstMeshGeoByMatName(loaded.scene, 'mat_palm_frond');
+        assetManager.releaseInstance(loaded.scene);
+        if (envDisposed) {
+          pTrunkG?.dispose();
+          pFrondG?.dispose();
+          return;
+        }
         if (pTrunkG && pFrondG) {
           palmTrunkGeo.dispose();
           palmFrondGeo.dispose();

@@ -19,7 +19,6 @@ import {
   CityAssetManager,
   LOCAL_ASSET_MANIFEST,
   detectGraphicsCapabilities,
-  disposeObject3D,
   getQualityProfile,
   normalizeLoadedAsset,
 } from './assetLoader';
@@ -351,7 +350,7 @@ export const CityViewport: React.FC = () => {
             }
           }
         });
-        disposeObject3D(loaded.scene, true);
+        assetManager.releaseInstance(loaded.scene);
         if (poleGeo && bulbGeo) {
           roadLampGeoms = { poleGeo, bulbGeo };
           const latest = useGameStore.getState();
@@ -728,7 +727,7 @@ export const CityViewport: React.FC = () => {
         if (cached) {
           buildingsGroup.remove(cached.group);
           if (cached.group.userData?.isClonedGltf) {
-            disposeObject3D(cached.group, false);
+            assetManager.releaseInstance(cached.group);
           }
           tileVisualCache.delete(idx);
         }
@@ -775,38 +774,55 @@ export const CityViewport: React.FC = () => {
           const gltfUrl = LOCAL_ASSET_MANIFEST.buildings[b.type];
           const isOperational = !b.constructionStage || b.constructionStage === 'operational';
           if (isOperational && assetManager.hasRegisteredAsset(gltfUrl)) {
-            void assetManager.loadGltf(`bldg_${b.type}`, gltfUrl).then((loaded) => {
-              if (!loaded || disposed) {
-                if (loaded) disposeObject3D(loaded.scene, false);
-                return;
-              }
-              const latestEntry = tileVisualCache.get(idx);
-              if (!latestEntry || latestEntry.serial !== tileSerial) {
-                disposeObject3D(loaded.scene, false);
-                return;
-              }
-              buildingsGroup.remove(latestEntry.group);
-              normalizeLoadedAsset(loaded.scene, {
-                maxWidth: 1.88,
-                maxDepth: 1.88,
-                groundY: 0,
-              });
-              if (b.level > 1) {
-                loaded.scene.scale.y *= 1 + (b.level - 1) * 0.14;
-              }
-              loaded.scene.traverse((child) => {
-                if ((child as THREE.Mesh).isMesh) {
-                  const m = child as THREE.Mesh;
-                  m.castShadow = profile.shadowsEnabled;
-                  m.receiveShadow = profile.shadowsEnabled;
+            void assetManager
+              .loadGltf(`bldg_${b.type}`, gltfUrl, { cloneMaterials: true })
+              .then((loaded) => {
+                if (!loaded) return;
+                if (disposed) {
+                  assetManager.releaseInstance(loaded.scene);
+                  return;
                 }
+                const latestEntry = tileVisualCache.get(idx);
+                if (!latestEntry || latestEntry.serial !== tileSerial) {
+                  assetManager.releaseInstance(loaded.scene);
+                  return;
+                }
+                buildingsGroup.remove(latestEntry.group);
+                normalizeLoadedAsset(loaded.scene, {
+                  maxWidth: 1.88,
+                  maxDepth: 1.88,
+                  groundY: 0,
+                });
+                if (b.level > 1) {
+                  loaded.scene.scale.y *= 1 + (b.level - 1) * 0.14;
+                }
+                const vSeed = Math.abs(Math.round(b.variantSeed ?? tile.x * 41 + tile.z * 83));
+                const wallShiftH = ((vSeed % 7) - 3) * 0.018;
+                const wallShiftL = (((vSeed >> 2) % 5) - 2) * 0.025;
+                const roofShiftH = (((vSeed >> 3) % 5) - 2) * 0.015;
+                loaded.scene.traverse((child) => {
+                  if ((child as THREE.Mesh).isMesh) {
+                    const m = child as THREE.Mesh;
+                    m.castShadow = profile.shadowsEnabled;
+                    m.receiveShadow = profile.shadowsEnabled;
+                    const matList = Array.isArray(m.material) ? m.material : [m.material];
+                    for (const mat of matList) {
+                      if (!mat || !('color' in mat)) continue;
+                      const std = mat as THREE.MeshStandardMaterial;
+                      if (std.name === 'mat_wall' || std.name === 'mat_tower') {
+                        std.color.offsetHSL(wallShiftH, 0.02, wallShiftL);
+                      } else if (std.name === 'mat_roof' || std.name === 'mat_awning' || std.name === 'mat_accent') {
+                        std.color.offsetHSL(roofShiftH, 0.03, -wallShiftL * 0.4);
+                      }
+                    }
+                  }
+                });
+                loaded.scene.position.set(wx, padY, wz);
+                loaded.scene.rotation.y = b.rotation * (Math.PI / 2);
+                loaded.scene.userData.isClonedGltf = true;
+                buildingsGroup.add(loaded.scene);
+                latestEntry.group = loaded.scene;
               });
-              loaded.scene.position.set(wx, padY, wz);
-              loaded.scene.rotation.y = b.rotation * (Math.PI / 2);
-              loaded.scene.userData.isClonedGltf = true;
-              buildingsGroup.add(loaded.scene);
-              latestEntry.group = loaded.scene;
-            });
           }
         } else if (tile.conflict) {
           const cGroup = buildConflictMarkerMesh(mats);
@@ -979,6 +995,9 @@ export const CityViewport: React.FC = () => {
     window.addEventListener('keyup', onKeyUp);
 
     let activeCamGoal: { target: THREE.Vector3; pos?: THREE.Vector3 } | null = null;
+    let contemplativeTourActive = false;
+    let contemplativeTimer = 0;
+    let contemplativeSpotIdx = 0;
     let lastCamNonce = 0;
     let lastMinimapSyncTime = 0;
     const initialCamPos = camera.position.clone();
@@ -988,6 +1007,7 @@ export const CityViewport: React.FC = () => {
 
     controls.addEventListener('start', () => {
       activeCamGoal = null;
+      contemplativeTourActive = false;
       userMovedCamera = true;
     });
 
@@ -1338,6 +1358,7 @@ export const CityViewport: React.FC = () => {
         keys['ArrowRight']
       ) {
         activeCamGoal = null;
+        contemplativeTourActive = false;
         userMovedCamera = true;
         camera.getWorldDirection(_vec3);
         _vec3.y = 0;
@@ -1378,6 +1399,7 @@ export const CityViewport: React.FC = () => {
         if (cmd.type !== 'reset') {
           userMovedCamera = true;
         }
+        contemplativeTourActive = false;
         if (cmd.type === 'reset') {
           activeCamGoal = {
             target: new THREE.Vector3(0, 0.1, 0),
@@ -1401,10 +1423,10 @@ export const CityViewport: React.FC = () => {
               pos: anchor.clone().add(new THREE.Vector3(6.0, 4.8, 6.0)),
             };
           } else if (cmd.preset === 'contemplative') {
-            activeCamGoal = {
-              target: anchor,
-              pos: anchor.clone().add(new THREE.Vector3(15.5, 5.8, -12.5)),
-            };
+            contemplativeTourActive = true;
+            contemplativeTimer = 0;
+            contemplativeSpotIdx = 0;
+            activeCamGoal = null;
           }
         } else if (cmd.type === 'focus_tile' && cmd.x !== undefined && cmd.z !== undefined) {
           const [wx, wz] = tileToWorld(cmd.x, cmd.z);
@@ -1441,8 +1463,9 @@ export const CityViewport: React.FC = () => {
         }
       }
 
-      // Follow Mode (Citizen or Vehicle) vs Goal Transition
+      // Follow Mode (Citizen or Vehicle) vs Contemplative Tour vs Goal Transition
       if (updated.followedCitizenId) {
+        contemplativeTourActive = false;
         const cit = updated.citizens.find((c) => c.id === updated.followedCitizenId);
         if (cit && Number.isFinite(cit.x) && Number.isFinite(cit.z)) {
           const a = simPaused ? 1 : updated.simAlpha;
@@ -1450,14 +1473,15 @@ export const CityViewport: React.FC = () => {
           const cz = cit.prevZ !== undefined ? THREE.MathUtils.lerp(cit.prevZ, cit.z, a) : cit.z;
           const [wx, wz] = tileToWorld(cx, cz);
           const gy = groundHeightAt(wx, wz, updated.tiles);
-          controls.target.x = THREE.MathUtils.damp(controls.target.x, wx, 8, dt);
-          controls.target.y = THREE.MathUtils.damp(controls.target.y, gy + 0.3, 8, dt);
-          controls.target.z = THREE.MathUtils.damp(controls.target.z, wz, 8, dt);
-          camera.position.x = THREE.MathUtils.damp(camera.position.x, wx + 6.5, 5, dt);
-          camera.position.y = THREE.MathUtils.damp(camera.position.y, gy + 7.2, 5, dt);
-          camera.position.z = THREE.MathUtils.damp(camera.position.z, wz + 6.5, 5, dt);
+          controls.target.x = THREE.MathUtils.damp(controls.target.x, wx, 6.5, dt);
+          controls.target.y = THREE.MathUtils.damp(controls.target.y, gy + 0.34, 6.5, dt);
+          controls.target.z = THREE.MathUtils.damp(controls.target.z, wz, 6.5, dt);
+          camera.position.x = THREE.MathUtils.damp(camera.position.x, wx + 6.2, 4.2, dt);
+          camera.position.y = THREE.MathUtils.damp(camera.position.y, gy + 6.8, 4.2, dt);
+          camera.position.z = THREE.MathUtils.damp(camera.position.z, wz + 6.2, 4.2, dt);
         }
       } else if (updated.followedVehicleId) {
+        contemplativeTourActive = false;
         const veh = trafficAndCitizens.getVehicleById(updated.followedVehicleId);
         if (veh) {
           const gy = groundHeightAt(veh.x, veh.z, updated.tiles);
@@ -1470,6 +1494,42 @@ export const CityViewport: React.FC = () => {
           camera.position.y = THREE.MathUtils.damp(camera.position.y, gy + 5.2, 4.5, dt);
           camera.position.z = THREE.MathUtils.damp(camera.position.z, veh.z - vDirZ * 5.2 + 3.2, 4.5, dt);
         }
+      } else if (contemplativeTourActive) {
+        contemplativeTimer += dt;
+        const hotspots: { x: number; z: number; dist: number; height: number }[] = [];
+        const pracaTile = updated.tiles.find((t) => t.building?.type === 'praca' || t.building?.type === 'parque');
+        if (pracaTile) hotspots.push({ x: pracaTile.x, z: pracaTile.z, dist: 7.5, height: 4.8 });
+        const cafeTile = updated.tiles.find((t) => t.building?.type === 'padaria' || t.building?.type === 'restaurante');
+        if (cafeTile) hotspots.push({ x: cafeTile.x, z: cafeTile.z, dist: 7.2, height: 4.6 });
+        if (updated.socialInteractions.length > 0) {
+          const soc = updated.socialInteractions[0];
+          hotspots.push({ x: soc.x, z: soc.z, dist: 6.4, height: 4.1 });
+        }
+        const homeTile = updated.tiles.find((t) => t.building?.type === 'casa_media' || t.building?.type === 'casa_popular');
+        if (homeTile) hotspots.push({ x: homeTile.x, z: homeTile.z, dist: 8.2, height: 5.2 });
+        const civicTile = updated.tiles.find((t) => t.building?.type === 'prefeitura');
+        if (civicTile) hotspots.push({ x: civicTile.x, z: civicTile.z, dist: 9.2, height: 5.8 });
+        if (hotspots.length === 0) {
+          hotspots.push({ x: 11, z: 11, dist: 11, height: 6.5 });
+        }
+        const slotDuration = 9.0;
+        if (contemplativeTimer >= slotDuration) {
+          contemplativeTimer -= slotDuration;
+          contemplativeSpotIdx = (contemplativeSpotIdx + 1) % hotspots.length;
+        }
+        const spot = hotspots[contemplativeSpotIdx % hotspots.length];
+        const [wx, wz] = tileToWorld(spot.x, spot.z);
+        const gy = groundHeightAt(wx, wz, updated.tiles);
+        const orbitAngle = elapsedSec * 0.16 + contemplativeSpotIdx * 1.3;
+        const desiredCamX = wx + Math.cos(orbitAngle) * spot.dist;
+        const desiredCamZ = wz + Math.sin(orbitAngle) * spot.dist;
+        const desiredCamY = gy + spot.height;
+        controls.target.x = THREE.MathUtils.damp(controls.target.x, wx, 2.2, dt);
+        controls.target.y = THREE.MathUtils.damp(controls.target.y, gy + 0.35, 2.2, dt);
+        controls.target.z = THREE.MathUtils.damp(controls.target.z, wz, 2.2, dt);
+        camera.position.x = THREE.MathUtils.damp(camera.position.x, desiredCamX, 1.8, dt);
+        camera.position.y = THREE.MathUtils.damp(camera.position.y, desiredCamY, 1.8, dt);
+        camera.position.z = THREE.MathUtils.damp(camera.position.z, desiredCamZ, 1.8, dt);
       } else if (activeCamGoal) {
         controls.target.x = THREE.MathUtils.damp(controls.target.x, activeCamGoal.target.x, 6, dt);
         controls.target.y = THREE.MathUtils.damp(controls.target.y, activeCamGoal.target.y, 6, dt);
@@ -1560,7 +1620,7 @@ export const CityViewport: React.FC = () => {
       for (const entry of tileVisualCache.values()) {
         buildingsGroup.remove(entry.group);
         if (entry.group.userData?.isClonedGltf) {
-          disposeObject3D(entry.group, false);
+          assetManager.releaseInstance(entry.group);
         }
       }
       tileVisualCache.clear();

@@ -424,14 +424,52 @@ export const RightInspector: React.FC = () => {
                 </div>
               )}
 
-              {citizen.history && citizen.history.length > 0 && (
-                <div className="bg-[#E6E2D6] border border-[#CBC5B5] rounded p-2.5 space-y-1">
+              {((citizen.lifeEvents && citizen.lifeEvents.length > 0) ||
+                (citizen.history && citizen.history.length > 0)) && (
+                <div className="bg-[#E6E2D6] border border-[#CBC5B5] rounded p-2.5 space-y-1.5">
                   <div className="font-semibold">Histórico Pessoal</div>
-                  <ul className="space-y-1 text-[11px] text-[#536877]">
-                    {citizen.history.slice(-4).reverse().map((entry, idx) => (
-                      <li key={idx} className="leading-snug">• {entry}</li>
-                    ))}
-                  </ul>
+                  {citizen.lifeEvents && citizen.lifeEvents.length > 0 ? (
+                    <ul className="space-y-1.5 text-[11px]">
+                      {citizen.lifeEvents
+                        .slice(-6)
+                        .reverse()
+                        .map((ev, idx) => {
+                          const catLabels: Record<string, string> = {
+                            moradia: 'Moradia',
+                            trabalho: 'Trabalho',
+                            saude: 'Saúde',
+                            educacao: 'Educação',
+                            social: 'Social',
+                            cidade: 'Cidade',
+                            economia: 'Economia',
+                          };
+                          return (
+                            <li
+                              key={`${ev.year}-${ev.day}-${idx}`}
+                              className="bg-[#F2F0E8] border border-[#D4CFC2] rounded px-2 py-1 space-y-0.5"
+                            >
+                              <div className="flex items-center justify-between text-[10px] text-[#536877]">
+                                <span className="font-mono-num font-semibold text-[#283B49]">
+                                  Ano {ev.year} • Dia {ev.day}
+                                </span>
+                                <span className="px-1.5 py-0.2 rounded bg-[#E6E2D6] text-[#496B57] font-semibold">
+                                  {catLabels[ev.category] ?? ev.category}
+                                </span>
+                              </div>
+                              <div className="text-[#283B49] leading-snug">{ev.text}</div>
+                            </li>
+                          );
+                        })}
+                    </ul>
+                  ) : (
+                    <ul className="space-y-1 text-[11px] text-[#536877]">
+                      {citizen.history!.slice(-5).reverse().map((entry, idx) => (
+                        <li key={idx} className="leading-snug">
+                          • {entry}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
                 </div>
               )}
             </div>

@@ -19,6 +19,7 @@ import {
 import {
   findAvailableInteractionSpot,
   isCircleBlocked,
+  reconcileInteractionSpotReservations,
   reserveInteractionSpot,
   sweepSegmentCapsule,
 } from '../src/simulation/navigation/worldRegistry';
@@ -29,7 +30,12 @@ import {
 } from '../src/simulation/worldScale';
 import { reconcileHouseholds, getResidenceCapacity } from '../src/simulation/agents/householdEngine';
 import { reconcileWorkplaces, getWorkplaceSlotCapacity } from '../src/simulation/agents/employmentEngine';
-import { stepCitizenEcosystem } from '../src/simulation/agents/citizenEngine';
+import {
+  normalizeCitizensForLivingWorld,
+  stepCitizenEcosystem,
+  stepSocialInteractions,
+} from '../src/simulation/agents/citizenEngine';
+import { buildCitizenAppearance, recordCitizenLifeEvent } from '../src/simulation/agents/citizenHistory';
 import { stepCitizenBehaviorAndMotion } from '../src/simulation/agents/citizenStateMachine';
 import {
   createInitialTrafficState,
@@ -39,8 +45,12 @@ import {
   SimulationClock,
   createDefaultTimeConfig,
 } from '../src/simulation/core/simulationClock';
-import { LOCAL_ASSET_MANIFEST } from '../src/engine/assetLoader';
-import { CitizenAgent } from '../src/types/game';
+import {
+  CityAssetManager,
+  LOCAL_ASSET_MANIFEST,
+} from '../src/engine/assetLoader';
+import * as THREE from 'three';
+import { BUILDING_CATALOG, CitizenAgent } from '../src/types/game';
 
 function resetStore() {
   useGameStore.getState().startNewCity('Aurora Viva', 'Prefeito Teste');
@@ -1157,6 +1167,343 @@ test('24. stepCitizenEcosystem utiliza needsCalendarHoursDelta exato sem multipl
     `Fome esperada ~75.4 após 1.0h exata, obteve ${c.needs?.hunger}`,
   );
 });
+
+test('25. Saída bloqueada de banco mantém cidadão em standing_up e libera após desobstrução sem teleporte', () => {
+  const fresh = buildFreshCityState('Teste Saída Banco', 'Prefeito');
+  const cache = new UrbanNavigationCache();
+  cache.ensureFresh(fresh.tiles, 1);
+  const cfg = createDefaultTimeConfig();
+
+  const pracaTile = fresh.tiles.find((t) => t.building?.type === 'praca')!;
+  const reg = cache.worldRegistry;
+  const spot0 = reg.interactionSpots.find(
+    (s) => s.buildingId === pracaTile.building!.id && s.kind === 'seat',
+  )!;
+
+  // Surround the bench's forward exit area with a temporary barrier
+  const forwardX = Math.sin(spot0.yaw);
+  const forwardZ = Math.cos(spot0.yaw);
+  const blockX = spot0.x + forwardX * 0.16;
+  const blockZ = spot0.z + forwardZ * 0.16;
+  const barrierId = 'temp_exit_barrier';
+  const barrierObj = {
+    id: barrierId,
+    tileKey: tileKey(pracaTile.x, pracaTile.z),
+    kind: 'fence' as const,
+    category: 'barrier' as const,
+    x: blockX,
+    z: blockZ,
+    halfW: 0.18,
+    halfD: 0.18,
+    radius: 0.18,
+    yaw: 0,
+    walkable: false,
+    label: 'Barreira Saída',
+  };
+  reg.objects.push(barrierObj);
+  const bKey = tileKey(pracaTile.x, pracaTile.z);
+  const bucket = reg.spatialBuckets.get(bKey) ?? [];
+  bucket.push(barrierObj);
+  reg.spatialBuckets.set(bKey, bucket);
+
+  const c: CitizenAgent = {
+    ...fresh.citizens[0],
+    insideBuildingId: null,
+    targetBuildingId: pracaTile.building!.id,
+    occupiedSpotId: spot0.id,
+    sittingYaw: spot0.yaw,
+    benchPhase: 'standing_up',
+    benchTimer: 1.15,
+    behaviorState: 'Socializing',
+    x: spot0.x,
+    z: spot0.z,
+    lastValidX: spot0.x,
+    lastValidZ: spot0.z,
+  };
+  assert.equal(reserveInteractionSpot(reg, spot0.id, c.id), true);
+
+  for (let i = 0; i < 6; i++) {
+    stepCitizenBehaviorAndMotion(
+      c, [c], fresh.tiles, cache, 14, 2, 0.15, 0.01, cfg, fresh.indicators, fresh.economy, false, false, [],
+    );
+  }
+  assert.equal(c.benchPhase, 'standing_up', 'Cidadão deve permanecer em standing_up enquanto saída estiver bloqueada');
+  assert.equal(c.occupiedSpotId, spot0.id, 'Reserva não pode ser liberada enquanto saída está bloqueada');
+  assert.ok(Math.hypot(c.x - spot0.x, c.z - spot0.z) < 0.25, 'Não deve teleportar ao encontrar saída bloqueada');
+
+  // Remove barrier so physical exit path clears
+  const objIdx = reg.objects.findIndex((o) => o.id === barrierId);
+  if (objIdx >= 0) reg.objects.splice(objIdx, 1);
+  reg.spatialBuckets.set(
+    bKey,
+    (reg.spatialBuckets.get(bKey) ?? []).filter((o) => o.id !== barrierId),
+  );
+
+  for (let i = 0; i < 20 && c.occupiedSpotId !== null; i++) {
+    stepCitizenBehaviorAndMotion(
+      c, [c], fresh.tiles, cache, 14, 2, 0.15, 0.01, cfg, fresh.indicators, fresh.economy, false, false, [],
+    );
+  }
+  assert.equal(c.occupiedSpotId, null, 'Reserva deve ser liberada após cidadão sair fisicamente do banco');
+  assert.equal(c.benchPhase, null);
+});
+
+test('26. Saída bloqueada de edifício mantém cidadão dentro do imóvel em WaitingForPath sem teleporte de 3 tiles', () => {
+  const fresh = buildFreshCityState('Teste Saída Prédio', 'Prefeito');
+  const cache = new UrbanNavigationCache();
+  cache.ensureFresh(fresh.tiles, 1);
+  const cfg = createDefaultTimeConfig();
+
+  const resTile = fresh.tiles.find((t) => t.building?.type === 'casa_popular')!;
+  const workTile = fresh.tiles.find((t) => t.building?.type === 'padaria')!;
+  const bId = resTile.building!.id;
+  const access = computeBuildingAccess(fresh.tiles, resTile);
+
+  // Place a blocking obstacle covering both door corridor exit & sidewalk point
+  const reg = cache.worldRegistry;
+  const midX = (access.entrancePoint.x + access.sidewalkPoint.x) * 0.5;
+  const midZ = (access.entrancePoint.z + access.sidewalkPoint.z) * 0.5;
+  const blocker = {
+    id: 'door_exit_blocker',
+    tileKey: tileKey(Math.round(access.sidewalkPoint.x), Math.round(access.sidewalkPoint.z)),
+    kind: 'fence' as const,
+    category: 'barrier' as const,
+    x: midX,
+    z: midZ,
+    halfW: 0.55,
+    halfD: 0.55,
+    radius: 0.55,
+    yaw: 0,
+    walkable: false,
+    label: 'Obra na Porta',
+  };
+  reg.objects.push(blocker);
+  const bKey = blocker.tileKey;
+  const bucket = reg.spatialBuckets.get(bKey) ?? [];
+  bucket.push(blocker);
+  reg.spatialBuckets.set(bKey, bucket);
+
+  const c: CitizenAgent = {
+    ...fresh.citizens[0],
+    age: 30,
+    scheduleProfile: 'clt',
+    staggerMinutes: 0,
+    residenceBuildingId: bId,
+    employedAtId: workTile.building!.id,
+    insideBuildingId: bId,
+    behaviorState: 'AtHome',
+    activityUntilHour: 0,
+    x: resTile.x,
+    z: resTile.z,
+    lastValidX: resTile.x,
+    lastValidZ: resTile.z,
+    decisionCooldown: 0,
+    needs: {
+      ...fresh.citizens[0].needs,
+      energy: 95,
+      hunger: 90,
+      health: 95,
+    },
+  };
+
+  stepCitizenBehaviorAndMotion(
+    c, [c], fresh.tiles, cache, 10.5, 2, 0.1, 0.01, cfg, fresh.indicators, fresh.economy, false, true, [],
+  );
+
+  assert.equal(c.insideBuildingId, bId, 'Cidadão não deve sair nem teleportar quando porta/calçada estão bloqueadas');
+  assert.equal(c.behaviorState, 'WaitingForPath');
+
+  // Clear blocker and step again -> citizen exits cleanly at door/sidewalk
+  reg.objects.splice(reg.objects.indexOf(blocker), 1);
+  reg.spatialBuckets.set(
+    bKey,
+    (reg.spatialBuckets.get(bKey) ?? []).filter((o) => o.id !== blocker.id),
+  );
+  c.decisionCooldown = 0;
+
+  stepCitizenBehaviorAndMotion(
+    c, [c], fresh.tiles, cache, 10.6, 2, 0.1, 0.01, cfg, fresh.indicators, fresh.economy, false, true, [],
+  );
+  assert.equal(c.insideBuildingId, null, 'Após desobstruir saída, cidadão deve sair do imóvel');
+  assert.ok(
+    Math.hypot(c.x - access.sidewalkPoint.x, c.z - access.sidewalkPoint.z) < 0.75,
+    'Saída física deve posicionar cidadão próximo à porta/calçada',
+  );
+});
+
+test('27. reconcileInteractionSpotReservations evita reservas duplicadas após reconstrução do WorldRegistry', () => {
+  const fresh = buildFreshCityState('Teste Reconciliação', 'Prefeito');
+  const cache = new UrbanNavigationCache();
+  cache.ensureFresh(fresh.tiles, 1);
+
+  const seatSpot = cache.worldRegistry.interactionSpots.find((s) => s.kind === 'seat')!;
+  const c1: CitizenAgent = { ...fresh.citizens[0], occupiedSpotId: seatSpot.id, insideBuildingId: null };
+  const c2: CitizenAgent = { ...fresh.citizens[1], occupiedSpotId: seatSpot.id, insideBuildingId: null };
+
+  // Force registry rebuild + reconciliation with two citizens claiming the same spot
+  cache.ensureFresh(fresh.tiles, 2, [c1, c2]);
+  reconcileInteractionSpotReservations(cache.worldRegistry, [c1, c2]);
+
+  const spotAfter = cache.worldRegistry.interactionSpots.find((s) => s.id === seatSpot.id)!;
+  const claimants = [c1, c2].filter((c) => c.occupiedSpotId === seatSpot.id);
+  assert.equal(claimants.length, 1, 'Apenas um cidadão pode manter reserva exclusiva de um banco');
+  assert.equal(spotAfter.occupiedByCitizenId, claimants[0].id);
+});
+
+test('28. GpuResourceTracker mantém recursos compartilhados vivos entre clones até liberação final', () => {
+  const manager = new CityAssetManager();
+  const sharedGeo = new THREE.BoxGeometry(1, 1, 1);
+  const sharedMat = new THREE.MeshStandardMaterial({ color: 0xccaa88 });
+  const protoMesh = new THREE.Mesh(sharedGeo, sharedMat);
+  const protoScene = new THREE.Group();
+  protoScene.add(protoMesh);
+
+  let geoDisposed = 0;
+  const origDispose = sharedGeo.dispose.bind(sharedGeo);
+  sharedGeo.dispose = () => {
+    geoDisposed += 1;
+    origDispose();
+  };
+
+  manager.registerPrototypeAsset('test_casa', { scene: protoScene, animations: [] });
+  const cloneA = manager.cloneCachedAsset('test_casa', { cloneMaterials: true })!;
+  const cloneB = manager.cloneCachedAsset('test_casa', { cloneMaterials: true })!;
+  assert.ok(cloneA && cloneB);
+
+  const statsActive = manager.getResourceTrackerStats();
+  assert.equal(statsActive.activeGeometries, 1);
+  assert.equal(statsActive.activeMaterials, 3); // prototype + 2 cloned materials
+
+  // Demolish cloneA: shared prototype geometry must NOT be disposed
+  manager.releaseInstance(cloneA.scene);
+  assert.equal(geoDisposed, 0, 'Geometria compartilhada não pode ser descartada ao demolir apenas uma instância');
+  assert.equal(manager.getResourceTrackerStats().activeGeometries, 1);
+
+  // Demolish cloneB + dispose manager -> now refcount drops to 0 cleanly
+  manager.releaseInstance(cloneB.scene);
+  assert.equal(geoDisposed, 0, 'Protótipo em cache ainda retém geometria compartilhada');
+
+  manager.dispose();
+  assert.equal(geoDisposed, 1, 'Geometria deve ser descartada exatamente uma vez quando todas as referências encerram');
+  assert.equal(manager.getResourceTrackerStats().activeGeometries, 0);
+});
+
+test('29. Aparência determinística e SocialInteraction pareia e conclui conversas entre vizinhos', () => {
+  const fresh = buildFreshCityState('Teste Social', 'Prefeito');
+  normalizeCitizensForLivingWorld(fresh.citizens, 1, 1);
+
+  const a0 = buildCitizenAppearance(fresh.citizens[0], 0);
+  const a1 = buildCitizenAppearance(fresh.citizens[0], 0);
+  assert.deepEqual(a0, a1, 'Aparência gerada deve ser determinística por appearanceSeed');
+
+  const plazaTile = fresh.tiles.find((t) => t.building?.type === 'praca')!;
+  const c1: CitizenAgent = {
+    ...fresh.citizens[0],
+    insideBuildingId: null,
+    behaviorState: 'Socializing',
+    x: plazaTile.x + 0.1,
+    z: plazaTile.z + 0.1,
+    occupiedSpotId: null,
+    socialInteractionId: null,
+  };
+  const c2: CitizenAgent = {
+    ...fresh.citizens[1],
+    insideBuildingId: null,
+    behaviorState: 'Socializing',
+    x: plazaTile.x + 0.45,
+    z: plazaTile.z + 0.15,
+    occupiedSpotId: null,
+    socialInteractionId: null,
+  };
+
+  const started = stepSocialInteractions([c1, c2], fresh.tiles, [], 0.1, 2, 1);
+  assert.equal(started.length, 1, 'Vizinhos próximos na praça devem iniciar interação social estruturada');
+  assert.equal(c1.socialInteractionId, started[0].id);
+  assert.equal(c2.socialInteractionId, started[0].id);
+
+  // Advance until completion (> targetDurationHours)
+  const finished = stepSocialInteractions([c1, c2], fresh.tiles, started, 2.5, 2, 1);
+  assert.equal(finished.length, 0);
+  assert.equal(c1.socialInteractionId, null);
+  assert.ok(
+    c1.lifeEvents?.some((e) => e.category === 'social'),
+    'Conclusão de interação social deve registrar CitizenLifeEvent social',
+  );
+});
+
+test('30. Eventos de vida emergentes (CitizenLifeEvent) sincronizam lifeEvents e history sem duplicatas', () => {
+  const fresh = buildFreshCityState('Teste Eventos Vida', 'Prefeito');
+  const c = { ...fresh.citizens[0], lifeEvents: [], history: [] };
+
+  recordCitizenLifeEvent(c, {
+    day: 4,
+    month: 1,
+    year: 1,
+    category: 'trabalho',
+    text: 'Contratado(a) em Mercado Municipal.',
+  });
+  // Duplicate call on same day/year/category/text must be ignored
+  recordCitizenLifeEvent(c, {
+    day: 4,
+    month: 1,
+    year: 1,
+    category: 'trabalho',
+    text: 'Contratado(a) em Mercado Municipal.',
+  });
+
+  assert.equal(c.lifeEvents!.length, 1);
+  assert.equal(c.lifeEvents![0].category, 'trabalho');
+  assert.equal(c.history!.length, 1);
+  assert.ok(c.history![0].includes('Ano 1 • Dia 4: Contratado(a) em Mercado Municipal.'));
+});
+
+test('31. MayorObjectives refletem déficits reais, recompensam conclusão e preservam saves legados', () => {
+  resetStore();
+  const s0 = useGameStore.getState();
+  assert.equal(s0.activeLeftTab, null, 'Painel esquerdo deve permanecer recolhido por padrão');
+  const ubsObj = s0.mayorObjectives.find((o) => o.id === 'obj_health_ubs');
+  assert.ok(ubsObj, 'Meta inicial de saúde (UBS) deve existir no Bairro Piloto');
+  assert.equal(ubsObj!.completed, false);
+  assert.equal(ubsObj!.currentValue, 0);
+
+  const treasuryBefore = s0.economy.treasury;
+  const freeLot = s0.tiles.find(
+    (t) => !t.building && t.road === 'none' && !t.conflict && t.terrain !== 'waterfront',
+  )!;
+  const landCost = freeLot.ownerType === 'available' ? Math.round(freeLot.landValue * 0.65) : 0;
+  const ubsCost = BUILDING_CATALOG.posto_saude.cost + landCost;
+
+  useGameStore.getState().setActiveTool('build', 'posto_saude');
+  useGameStore.getState().interactWithTile(freeLot.x, freeLot.z);
+
+  const s1 = useGameStore.getState();
+  const ubsAfter = s1.mayorObjectives.find((o) => o.id === 'obj_health_ubs')!;
+  assert.equal(ubsAfter.completed, true);
+  assert.equal(ubsAfter.progress, 100);
+  // Expect treasuryBefore - ubsCost + 25000 reward
+  assert.equal(s1.economy.treasury, treasuryBefore - ubsCost + 25000);
+
+  // Legacy snapshot hydration without mayorObjectives, appearance, or lifeEvents
+  const legacySnap = s1.exportSnapshot();
+  delete legacySnap.mayorObjectives;
+  const rawCitizens = (legacySnap.citizens as Record<string, unknown>[]).map((raw) => {
+    const copy = { ...raw };
+    delete copy.appearance;
+    delete copy.lifeEvents;
+    return copy;
+  });
+  legacySnap.citizens = rawCitizens;
+
+  const hydrated = hydrateFromSnapshot(legacySnap);
+  assert.ok(hydrated, 'Snapshot legado sem mayorObjectives/appearance/lifeEvents deve hidratar sem erro');
+  assert.ok(hydrated!.mayorObjectives.length >= 4);
+  assert.ok(hydrated!.citizens[0].appearance, 'Cidadãos hidratados recebem aparência determinística');
+  assert.ok(
+    hydrated!.citizens[0].lifeEvents && hydrated!.citizens[0].lifeEvents.length > 0,
+    'Cidadãos hidratados recebem histórico estruturado inicial',
+  );
+});
+
 
 
 
