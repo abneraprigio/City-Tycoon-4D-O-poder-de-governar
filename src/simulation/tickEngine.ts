@@ -174,12 +174,17 @@ export function recomputeCityGridMetrics(
       tile.building.powered = def.powerDemand === 0 || (tile.hasPower && powerOk);
       tile.building.watered = def.waterDemand === 0 || (tile.hasWater && waterOk);
 
-      const operational = tile.building.powered && tile.building.watered && (tile.building.connectedRoad || def.id === 'rede_energia' || def.id === 'saneamento');
+      const builtOperational = !tile.building.constructionStage || tile.building.constructionStage === 'operational';
+      const operational =
+        builtOperational &&
+        tile.building.powered &&
+        tile.building.watered &&
+        (tile.building.connectedRoad || def.id === 'rede_energia' || def.id === 'saneamento');
       const lvlMult = tile.building.level === 1 ? 1 : tile.building.level === 2 ? 1.55 : 2.2;
       if (operational) {
         housingCapacity += Math.round(def.housingCapacity * lvlMult);
         jobsTotal += Math.round(def.jobsProvided * lvlMult);
-      } else {
+      } else if (builtOperational) {
         housingCapacity += Math.round(def.housingCapacity * 0.45);
         jobsTotal += Math.round(def.jobsProvided * 0.45);
       }
@@ -794,8 +799,9 @@ export function processMonthlyCycle(params: {
     params.day,
     params.year,
     { includeUnhoused: true },
+    params.month,
   );
-  const reconciledWorkplaces = reconcileWorkplaces(tiles, citizens, params.day, params.year);
+  const reconciledWorkplaces = reconcileWorkplaces(tiles, citizens, params.day, params.year, params.month);
 
   const householdCycle = processHouseholdMonthlyEconomy({
     households: baseHouseholds,

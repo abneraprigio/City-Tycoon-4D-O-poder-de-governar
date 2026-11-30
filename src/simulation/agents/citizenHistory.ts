@@ -84,6 +84,18 @@ export function buildCitizenAppearance(
   };
 }
 
+const MILESTONE_CATEGORIES = new Set<CitizenLifeEventCategory>([
+  'moradia',
+  'trabalho',
+  'economia',
+  'cidade',
+]);
+
+function formatCitizenLifeEventLine(entry: CitizenLifeEvent): string {
+  const monthLabel = entry.month ?? 1;
+  return `Ano ${entry.year} • Mês ${monthLabel} • Dia ${entry.day}: ${entry.text}`;
+}
+
 export function recordCitizenLifeEvent(
   c: CitizenAgent,
   event: {
@@ -97,33 +109,40 @@ export function recordCitizenLifeEvent(
   if (!c.lifeEvents) c.lifeEvents = [];
   if (!c.history) c.history = [];
 
+  const normalizedDay = Math.max(1, event.day);
+  const normalizedMonth = event.month !== undefined ? Math.max(1, event.month) : 1;
+  const normalizedYear = Math.max(1, event.year);
+
   const duplicate = c.lifeEvents.some(
     (e) =>
-      e.year === event.year &&
-      e.day === event.day &&
+      e.year === normalizedYear &&
+      (e.month ?? 1) === normalizedMonth &&
+      e.day === normalizedDay &&
       e.category === event.category &&
       e.text === event.text,
   );
   if (duplicate) return;
 
   const entry: CitizenLifeEvent = {
-    day: Math.max(1, event.day),
-    month: event.month,
-    year: Math.max(1, event.year),
+    day: normalizedDay,
+    month: normalizedMonth,
+    year: normalizedYear,
     category: event.category,
     text: event.text,
   };
 
   c.lifeEvents.push(entry);
   if (c.lifeEvents.length > 14) {
-    c.lifeEvents = c.lifeEvents.slice(-14);
-  }
-
-  const summaryLine = `Ano ${entry.year} • Dia ${entry.day}: ${entry.text}`;
-  if (c.history[c.history.length - 1] !== summaryLine) {
-    c.history.push(summaryLine);
-    if (c.history.length > 14) {
-      c.history = c.history.slice(-14);
+    // Evict oldest routine/social entries first so repetitive everyday chats never erase major life milestones
+    while (c.lifeEvents.length > 14) {
+      const routineIdx = c.lifeEvents.findIndex((e) => !MILESTONE_CATEGORIES.has(e.category));
+      if (routineIdx >= 0 && routineIdx < c.lifeEvents.length - 1) {
+        c.lifeEvents.splice(routineIdx, 1);
+      } else {
+        c.lifeEvents.shift();
+      }
     }
   }
+
+  c.history = c.lifeEvents.map(formatCitizenLifeEventLine);
 }

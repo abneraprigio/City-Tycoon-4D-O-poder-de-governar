@@ -332,6 +332,7 @@ export const CityViewport: React.FC = () => {
       initialState.economy.budgetTransit,
       roadLampGeoms,
     );
+    trafficAndCitizens.syncRoads(initialState.tiles);
 
     if (assetManager.hasRegisteredAsset(LOCAL_ASSET_MANIFEST.urban.lamp)) {
       void assetManager.loadGltf('urban_lamp', LOCAL_ASSET_MANIFEST.urban.lamp).then((loaded) => {
@@ -755,19 +756,6 @@ export const CityViewport: React.FC = () => {
       dynRealOverlapGeo.computeBoundingSphere();
     };
 
-    let lastGhostKey = '';
-    let lastGridVersion = -1;
-    let lastThematicVersion = -1;
-    let lastThematicMode: ThematicMapMode = initialState.thematicMode;
-    let lastShowGridLines = false;
-    let lastCameraMode: CameraMode = initialState.cameraMode;
-    let lastInfraTopoSignature = '';
-    let tileSyncCounter = 0;
-    const tileVisualCache = new Map<
-      number,
-      { signature: string; group: THREE.Object3D; serial: number }
-    >();
-
     const computeInfraTopoSignature = (tiles: TileData[], transitBudget: number): string => {
       const parts: string[] = [transitBudget < 0.75 ? '0' : '1'];
       for (let i = 0; i < tiles.length; i++) {
@@ -778,6 +766,22 @@ export const CityViewport: React.FC = () => {
       }
       return parts.join('|');
     };
+
+    let lastGhostKey = '';
+    let lastGridVersion = -1;
+    let lastThematicVersion = -1;
+    let lastThematicMode: ThematicMapMode = initialState.thematicMode;
+    let lastShowGridLines = false;
+    let lastCameraMode: CameraMode = initialState.cameraMode;
+    let lastInfraTopoSignature = computeInfraTopoSignature(
+      initialState.tiles,
+      initialState.economy.budgetTransit,
+    );
+    let tileSyncCounter = 0;
+    const tileVisualCache = new Map<
+      number,
+      { signature: string; group: THREE.Object3D; serial: number }
+    >();
 
     const computeTileVisualSignature = (tile: TileData): string => {
       if (tile.building) {
@@ -1138,6 +1142,10 @@ export const CityViewport: React.FC = () => {
       if (disposed || isContextLost) return;
       const gl = renderer.getContext() as WebGL2RenderingContext | null;
       if (!gl || gl.isContextLost()) return;
+      if (typeof gl.fenceSync !== 'function') {
+        timeoutId = window.setTimeout(cb, 75);
+        return;
+      }
       const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
       gl.flush();
       const poll = () => {
@@ -1155,7 +1163,13 @@ export const CityViewport: React.FC = () => {
         if (status === gl.UNSIGNALED) {
           timeoutId = window.setTimeout(poll, 5);
         } else {
-          if (sync) gl.deleteSync(sync);
+          if (sync) {
+            try {
+              gl.deleteSync(sync);
+            } catch {
+              // Ignore sync cleanup on lost context
+            }
+          }
           timeoutId = window.setTimeout(cb, 75);
         }
       };

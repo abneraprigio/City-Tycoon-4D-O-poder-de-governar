@@ -44,6 +44,7 @@ export function reconcileWorkplaces(
   citizens: CitizenAgent[],
   day = 1,
   year = 1,
+  month = 1,
 ): Workplace[] {
   const workplaces = new Map<string, Workplace>();
 
@@ -55,8 +56,10 @@ export function reconcileWorkplaces(
     const def = BUILDING_CATALOG[b.type];
     const operational =
       (!b.constructionStage || b.constructionStage === 'operational') &&
+      b.condition > 0 &&
       b.connectedRoad &&
-      (def.powerDemand === 0 || b.powered);
+      (def.powerDemand === 0 || b.powered) &&
+      (def.waterDemand === 0 || b.watered);
 
     workplaces.set(b.id, {
       buildingId: b.id,
@@ -92,6 +95,7 @@ export function reconcileWorkplaces(
       c.jobSatisfaction = 25;
       recordCitizenLifeEvent(c, {
         day,
+        month,
         year,
         category: 'trabalho',
         text: 'Perdeu o vínculo de trabalho após fechamento do local.',
@@ -142,6 +146,7 @@ export function reconcileWorkplaces(
       c.needs.job = 86;
       recordCitizenLifeEvent(c, {
         day,
+        month,
         year,
         category: 'trabalho',
         text: `Contratado(a) em ${bestWp.name}.`,

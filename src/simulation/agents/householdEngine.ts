@@ -48,6 +48,7 @@ export function reconcileHouseholds(
   day = 1,
   year = 1,
   options: ReconcileHouseholdsOptions = {},
+  month = 1,
 ): Household[] {
   const { includeUnhoused = false } = options;
   const residences = new Map<string, { tile: TileData; cap: number; currentIds: string[] }>();
@@ -84,6 +85,7 @@ export function reconcileHouseholds(
       if (hadPreviousResidence) {
         recordCitizenLifeEvent(c, {
           day,
+          month,
           year,
           category: 'moradia',
           text: 'Perdeu moradia após demolição ou redução de vagas.',
@@ -117,6 +119,7 @@ export function reconcileHouseholds(
       c.needs.housing = Math.max(c.needs.housing, 72);
       recordCitizenLifeEvent(c, {
         day,
+        month,
         year,
         category: 'moradia',
         text: 'Mudou-se para nova moradia no bairro.',

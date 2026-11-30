@@ -12,7 +12,9 @@ import { useGameStore } from '../src/store/useGameStore';
 
 test('Perfis gráficos respeitam limites de hardware e fallback de software WebGL', () => {
   const caps = detectGraphicsCapabilities();
+  const capsAgain = detectGraphicsCapabilities();
   assert.ok(['low', 'medium', 'high', 'ultra'].includes(caps.recommendedQuality));
+  assert.deepEqual(capsAgain, caps);
 
   const ultraGpu = getQualityProfile('ultra', false);
   assert.equal(ultraGpu.enablePostProcessing, true);

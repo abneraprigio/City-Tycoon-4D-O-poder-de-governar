@@ -506,6 +506,8 @@ export function stepCitizenBehaviorAndMotion(
   hasActiveConflict: boolean,
   canMakeDecisionNow: boolean,
   vehicles: RoadVehicleSim[] = [],
+  month = 1,
+  year = 1,
 ): void {
   // Freeze completely when simulation is paused
   if (physicalDt <= 0 && calendarHoursDelta <= 0) {
@@ -809,19 +811,21 @@ export function stepCitizenBehaviorAndMotion(
           c.x = destBuilding.x;
           c.z = destBuilding.z;
           c.animState = arrivedBehavior === 'Working' ? 'Work' : arrivedBehavior === 'Shopping' ? 'Shop' : 'Idle';
-          const approxYear = Math.max(1, Math.floor((Math.max(1, day) - 1) / 360) + 1);
-          const approxDayInYear = ((Math.max(1, day) - 1) % 360) + 1;
+          const eventDay = ((Math.max(1, day) - 1) % 30) + 1;
+          const eventYear = Math.max(1, year);
           if (arrivedBehavior === 'ReceivingMedicalCare') {
             recordCitizenLifeEvent(c, {
-              day: approxDayInYear,
-              year: approxYear,
+              day: eventDay,
+              month,
+              year: eventYear,
               category: 'saude',
               text: `Recebeu atendimento médico em ${BUILDING_CATALOG[destBuilding.building.type].name}.`,
             });
           } else if (arrivedBehavior === 'Studying') {
             recordCitizenLifeEvent(c, {
-              day: approxDayInYear,
-              year: approxYear,
+              day: eventDay,
+              month,
+              year: eventYear,
               category: 'educacao',
               text: `Frequentou aulas em ${BUILDING_CATALOG[destBuilding.building.type].name}.`,
             });
@@ -838,11 +842,12 @@ export function stepCitizenBehaviorAndMotion(
               arrivedBehavior === 'Socializing' || arrivedBehavior === 'Protesting' ? 'Talk' : 'Idle';
           }
           if (arrivedBehavior === 'Protesting') {
-            const approxYear = Math.max(1, Math.floor((Math.max(1, day) - 1) / 360) + 1);
-            const approxDayInYear = ((Math.max(1, day) - 1) % 360) + 1;
+            const eventDay = ((Math.max(1, day) - 1) % 30) + 1;
+            const eventYear = Math.max(1, year);
             recordCitizenLifeEvent(c, {
-              day: approxDayInYear,
-              year: approxYear,
+              day: eventDay,
+              month,
+              year: eventYear,
               category: 'cidade',
               text: 'Participou de manifestação por melhorias no bairro.',
             });

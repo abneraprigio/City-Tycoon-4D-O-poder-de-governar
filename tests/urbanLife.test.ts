@@ -1449,7 +1449,7 @@ test('29. Aparência determinística e SocialInteraction pareia e conclui conver
   );
 });
 
-test('30. Eventos de vida emergentes (CitizenLifeEvent) sincronizam lifeEvents e history sem duplicatas', () => {
+test('30. Eventos de vida emergentes (CitizenLifeEvent) sincronizam lifeEvents e history sem duplicatas e preservam marcos', () => {
   const fresh = buildFreshCityState('Teste Eventos Vida', 'Prefeito');
   const c: CitizenAgent = { ...fresh.citizens[0], lifeEvents: [], history: [] };
 
@@ -1460,7 +1460,7 @@ test('30. Eventos de vida emergentes (CitizenLifeEvent) sincronizam lifeEvents e
     category: 'trabalho',
     text: 'Contratado(a) em Mercado Municipal.',
   });
-  // Duplicate call on same day/year/category/text must be ignored
+  // Duplicate call on same day/month/year/category/text must be ignored
   recordCitizenLifeEvent(c, {
     day: 4,
     month: 1,
@@ -1468,14 +1468,43 @@ test('30. Eventos de vida emergentes (CitizenLifeEvent) sincronizam lifeEvents e
     category: 'trabalho',
     text: 'Contratado(a) em Mercado Municipal.',
   });
+  // Same day in a DIFFERENT month must be recorded cleanly
+  recordCitizenLifeEvent(c, {
+    day: 4,
+    month: 2,
+    year: 1,
+    category: 'trabalho',
+    text: 'Contratado(a) em Mercado Municipal.',
+  });
 
-  assert.equal(c.lifeEvents!.length, 1);
+  assert.equal(c.lifeEvents!.length, 2);
   assert.equal(c.lifeEvents![0].category, 'trabalho');
-  assert.equal(c.history!.length, 1);
-  assert.ok(c.history![0].includes('Ano 1 • Dia 4: Contratado(a) em Mercado Municipal.'));
+  assert.equal(c.lifeEvents![0].month, 1);
+  assert.equal(c.lifeEvents![1].month, 2);
+  assert.equal(c.history!.length, 2);
+  assert.ok(c.history![0].includes('Ano 1 • Mês 1 • Dia 4: Contratado(a) em Mercado Municipal.'));
+  assert.ok(c.history![1].includes('Ano 1 • Mês 2 • Dia 4: Contratado(a) em Mercado Municipal.'));
+
+  // Flood with 18 repetitive social events -> milestone events must remain preserved
+  for (let i = 1; i <= 18; i++) {
+    recordCitizenLifeEvent(c, {
+      day: i,
+      month: 3,
+      year: 1,
+      category: 'social',
+      text: `Conversou com vizinho ${i} na praça.`,
+    });
+  }
+  assert.equal(c.lifeEvents!.length, 14);
+  assert.ok(
+    c.lifeEvents!.some(
+      (e) => e.category === 'trabalho' && e.month === 1 && e.text === 'Contratado(a) em Mercado Municipal.',
+    ),
+    'Conversas repetitivas não devem apagar marcos importantes da vida do cidadão',
+  );
 });
 
-test('31. MayorObjectives refletem déficits reais, recompensam conclusão e preservam saves legados', () => {
+test('31. MayorObjectives exigem construção operacional, energia, água, via e acesso real; recompensam uma única vez e preservam saves legados', () => {
   resetStore();
   const s0 = useGameStore.getState();
   assert.equal(s0.activeLeftTab, null, 'Painel esquerdo deve permanecer recolhido por padrão');
@@ -1484,22 +1513,105 @@ test('31. MayorObjectives refletem déficits reais, recompensam conclusão e pre
   assert.equal(ubsObj!.completed, false);
   assert.equal(ubsObj!.currentValue, 0);
 
-  const treasuryBefore = s0.economy.treasury;
-  const freeLot = s0.tiles.find(
-    (t) => !t.building && t.road === 'none' && !t.conflict && t.terrain !== 'waterfront',
+  // Building on an unserviced tile (0,0) in construction_site must NOT complete obj_health_ubs
+  const isolatedLot = s0.tiles.find(
+    (t) =>
+      !t.building &&
+      t.road === 'none' &&
+      !t.conflict &&
+      t.terrain !== 'waterfront' &&
+      !t.hasPower &&
+      !t.hasWater,
   )!;
-  const landCost = freeLot.ownerType === 'available' ? Math.round(freeLot.landValue * 0.65) : 0;
+  useGameStore.getState().setActiveTool('build', 'posto_saude');
+  useGameStore.getState().interactWithTile(isolatedLot.x, isolatedLot.z);
+  const sAfterIsolated = useGameStore.getState();
+  const ubsIsolated = sAfterIsolated.mayorObjectives.find((o) => o.id === 'obj_health_ubs')!;
+  assert.equal(ubsIsolated.completed, false, 'Obra sem via/energia/água e em construção não conclui meta');
+  assert.equal(ubsIsolated.currentValue, 0);
+
+  // Now build on a serviced lot adjacent to a road and let construction finish
+  resetStore();
+  const sFresh = useGameStore.getState();
+  const treasuryBefore = sFresh.economy.treasury;
+  const servicedLot = sFresh.tiles.find((t) => {
+    if (t.building || t.road !== 'none' || t.conflict || t.terrain === 'waterfront') return false;
+    if (!t.hasPower || !t.hasWater) return false;
+    const adjRoad = [
+      getTile(sFresh.tiles, t.x + 1, t.z),
+      getTile(sFresh.tiles, t.x - 1, t.z),
+      getTile(sFresh.tiles, t.x, t.z + 1),
+      getTile(sFresh.tiles, t.x, t.z - 1),
+    ].some((n) => Boolean(n && n.road !== 'none'));
+    return adjRoad;
+  })!;
+  assert.ok(servicedLot, 'Deve existir lote atendido por via, energia e água para construir a UBS');
+
+  const landCost = servicedLot.ownerType === 'available' ? Math.round(servicedLot.landValue * 0.65) : 0;
   const ubsCost = BUILDING_CATALOG.posto_saude.cost + landCost;
 
   useGameStore.getState().setActiveTool('build', 'posto_saude');
-  useGameStore.getState().interactWithTile(freeLot.x, freeLot.z);
+  useGameStore.getState().interactWithTile(servicedLot.x, servicedLot.z);
+
+  // Immediately after placement, construction_site must NOT complete the objective yet
+  const sUnderConstruction = useGameStore.getState();
+  assert.equal(
+    getTile(sUnderConstruction.tiles, servicedLot.x, servicedLot.z)?.building?.constructionStage,
+    'construction_site',
+  );
+  assert.equal(
+    sUnderConstruction.mayorObjectives.find((o) => o.id === 'obj_health_ubs')!.completed,
+    false,
+  );
+  assert.equal(sUnderConstruction.economy.treasury, treasuryBefore - ubsCost);
+
+  // Advance simulation until construction completes and becomes operational
+  useGameStore.getState().setSpeed(8);
+  for (let step = 0; step < 300; step++) {
+    useGameStore.getState().advanceSimulation(0.25);
+    const tileNow = getTile(useGameStore.getState().tiles, servicedLot.x, servicedLot.z);
+    if (tileNow?.building?.constructionStage === 'operational') break;
+  }
+  useGameStore.getState().advanceSimulation(0.25);
 
   const s1 = useGameStore.getState();
+  const ubsTile = getTile(s1.tiles, servicedLot.x, servicedLot.z)!;
+  assert.equal(ubsTile.building?.constructionStage, 'operational');
   const ubsAfter = s1.mayorObjectives.find((o) => o.id === 'obj_health_ubs')!;
   assert.equal(ubsAfter.completed, true);
+  assert.equal(ubsAfter.rewardClaimed, true);
   assert.equal(ubsAfter.progress, 100);
-  // Expect treasuryBefore - ubsCost + 25000 reward
   assert.equal(s1.economy.treasury, treasuryBefore - ubsCost + 25000);
+
+  // Demolishing UBS must revert continuous completion, and rebuilding must NOT grant duplicate reward
+  useGameStore.getState().demolishAt(servicedLot.x, servicedLot.z);
+  const sDemolished = useGameStore.getState();
+  const ubsDemolished = sDemolished.mayorObjectives.find((o) => o.id === 'obj_health_ubs')!;
+  assert.equal(ubsDemolished.completed, false, 'Meta contínua deve voltar a incompleta após demolição');
+  assert.equal(ubsDemolished.rewardClaimed, true, 'Recompensa já reivindicada deve permanecer marcada');
+
+  const treasuryBeforeRebuild = sDemolished.economy.treasury;
+  const lotNow = getTile(sDemolished.tiles, servicedLot.x, servicedLot.z)!;
+  const rebuildLandCost = lotNow.ownerType === 'available' ? Math.round(lotNow.landValue * 0.65) : 0;
+  useGameStore.getState().setActiveTool('build', 'posto_saude');
+  useGameStore.getState().interactWithTile(servicedLot.x, servicedLot.z);
+  for (let step = 0; step < 300; step++) {
+    useGameStore.getState().advanceSimulation(0.25);
+    if (
+      getTile(useGameStore.getState().tiles, servicedLot.x, servicedLot.z)?.building
+        ?.constructionStage === 'operational'
+    ) {
+      break;
+    }
+  }
+  useGameStore.getState().advanceSimulation(0.25);
+  const sRebuilt = useGameStore.getState();
+  assert.equal(sRebuilt.mayorObjectives.find((o) => o.id === 'obj_health_ubs')!.completed, true);
+  assert.equal(
+    sRebuilt.economy.treasury,
+    treasuryBeforeRebuild - (BUILDING_CATALOG.posto_saude.cost + rebuildLandCost),
+    'Reconstruir serviço não deve pagar recompensa duplicada',
+  );
 
   // Legacy snapshot hydration without mayorObjectives, appearance, or lifeEvents
   const legacySnap = s1.exportSnapshot();
@@ -2004,4 +2116,74 @@ test('39. Integração contínua (120 frames): cidade viva mantém zero sobrepos
     0,
     `Simulação de 120 frames deve terminar com zero sobreposições físicas reais (obteve ${sEnd.simStats.physicalOverlaps})`,
   );
+});
+
+test('40. Realocação (move), upgradeBuilding e resolveLandConflict(housing) mantêm zonas, residências, empregos e indicadores sincronizados', () => {
+  resetStore();
+  const s0 = useGameStore.getState();
+
+  // 1. Move an existing residence (casa_popular) to a valid free lot and check citizen homeTileKey, household homeTileKey, and tile.zone
+  const homeTile = s0.tiles.find((t) => t.building?.type === 'casa_popular')!;
+  const freeDst = s0.tiles.find(
+    (t) =>
+      !t.building &&
+      t.road === 'none' &&
+      !t.conflict &&
+      t.terrain !== 'waterfront' &&
+      [
+        getTile(s0.tiles, t.x + 1, t.z),
+        getTile(s0.tiles, t.x - 1, t.z),
+        getTile(s0.tiles, t.x, t.z + 1),
+        getTile(s0.tiles, t.x, t.z - 1),
+      ].some((n) => Boolean(n && n.road !== 'none')),
+  )!;
+  const movedBuildingId = homeTile.building!.id;
+
+  useGameStore.getState().startMoveBuilding(homeTile.x, homeTile.z);
+  useGameStore.getState().interactWithTile(freeDst.x, freeDst.z);
+
+  const sMoved = useGameStore.getState();
+  const oldTileAfter = getTile(sMoved.tiles, homeTile.x, homeTile.z)!;
+  const newTileAfter = getTile(sMoved.tiles, freeDst.x, freeDst.z)!;
+  assert.equal(oldTileAfter.building, null);
+  assert.equal(oldTileAfter.zone, 'none', 'Lote de origem após realocação deve limpar zone para none');
+  assert.equal(newTileAfter.building?.id, movedBuildingId);
+  assert.equal(newTileAfter.zone, 'residential');
+
+  const expectedKey = tileKey(freeDst.x, freeDst.z);
+  const movedResidents = sMoved.citizens.filter((c) => c.residenceBuildingId === movedBuildingId);
+  assert.ok(movedResidents.length > 0, 'Residência movida deve manter moradores vinculados');
+  for (const r of movedResidents) {
+    assert.equal(r.homeTileKey, expectedKey, 'Morador deve apontar para novo tile após move');
+  }
+  const movedHh = sMoved.households.filter((h) => h.residenceBuildingId === movedBuildingId);
+  assert.ok(movedHh.length > 0);
+  for (const hh of movedHh) {
+    assert.equal(hh.homeTileKey, expectedKey, 'Família deve apontar para novo tile após move');
+  }
+
+  // 2. Upgrade moved residence and verify jobs/housing capacity & households reconcile cleanly
+  const capBeforeUpgrade = sMoved.indicators.housingCapacity;
+  useGameStore.getState().upgradeBuilding(freeDst.x, freeDst.z);
+  const sUpgraded = useGameStore.getState();
+  assert.equal(getTile(sUpgraded.tiles, freeDst.x, freeDst.z)?.building?.level, 2);
+  assert.ok(
+    sUpgraded.indicators.housingCapacity > capBeforeUpgrade,
+    'upgradeBuilding deve atualizar capacidade habitacional imediatamente',
+  );
+
+  // 3. Resolve a land conflict via housing and verify building lifecycle & zone initialization
+  const conflictTile = sUpgraded.tiles.find((t) => Boolean(t.conflict));
+  if (conflictTile) {
+    useGameStore.getState().resolveLandConflict(conflictTile.x, conflictTile.z, 'housing');
+    const sResolved = useGameStore.getState();
+    const resolvedTile = getTile(sResolved.tiles, conflictTile.x, conflictTile.z)!;
+    assert.equal(resolvedTile.conflict, null);
+    assert.equal(resolvedTile.building?.type, 'casa_popular');
+    assert.equal(resolvedTile.zone, 'residential');
+    assert.ok(
+      resolvedTile.building?.constructionStage,
+      'Habitação criada via resolveLandConflict deve inicializar ciclo construtivo',
+    );
+  }
 });

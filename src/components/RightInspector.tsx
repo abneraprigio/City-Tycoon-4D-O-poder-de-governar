@@ -532,7 +532,9 @@ export const RightInspector: React.FC = () => {
                             >
                               <div className="flex items-center justify-between text-[10px] text-[#536877]">
                                 <span className="font-mono-num font-semibold text-[#283B49]">
-                                  Ano {ev.year} • Dia {ev.day}
+                                  {ev.month
+                                    ? `Ano ${ev.year} • Mês ${ev.month} • Dia ${ev.day}`
+                                    : `Ano ${ev.year} • Dia ${ev.day}`}
                                 </span>
                                 <span className="px-1.5 py-0.2 rounded bg-[#E6E2D6] text-[#496B57] font-semibold">
                                   {catLabels[ev.category] ?? ev.category}

@@ -124,6 +124,7 @@ export function stepSocialInteractions(
   calendarHoursDelta: number,
   day: number,
   year: number,
+  month = 1,
 ): SocialInteraction[] {
   const byId = new Map<string, CitizenAgent>();
   for (const c of citizens) byId.set(c.id, c);
@@ -160,7 +161,8 @@ export function stepSocialInteractions(
         }
         if (completedNaturally && other) {
           recordCitizenLifeEvent(member, {
-            day: ((Math.max(1, day) - 1) % 360) + 1,
+            day: ((Math.max(1, day) - 1) % 30) + 1,
+            month,
             year,
             category: 'social',
             text:
@@ -321,6 +323,7 @@ export interface CitizenStepContext {
   navCache: UrbanNavigationCache;
   hourOfDay: number;
   day: number;
+  month?: number;
   year: number;
   physicalDt: number;
   calendarHoursDelta: number;
@@ -340,15 +343,22 @@ export function stepCitizenEcosystem(ctx: CitizenStepContext): {
   nextBatchCursor: number;
   socialInteractions: SocialInteraction[];
 } {
+  const currentMonth = ctx.month ?? 1;
   normalizeCitizensForLivingWorld(ctx.citizens, ctx.year, ctx.day);
 
   let households = ctx.households;
   let workplaces = ctx.workplaces;
   if (ctx.runNeedsAndStructure || households.length === 0 || workplaces.length === 0) {
-    households = reconcileHouseholds(ctx.tiles, ctx.citizens, households, ctx.day, ctx.year, {
-      includeUnhoused: true,
-    });
-    workplaces = reconcileWorkplaces(ctx.tiles, ctx.citizens, ctx.day, ctx.year);
+    households = reconcileHouseholds(
+      ctx.tiles,
+      ctx.citizens,
+      households,
+      ctx.day,
+      ctx.year,
+      { includeUnhoused: true },
+      currentMonth,
+    );
+    workplaces = reconcileWorkplaces(ctx.tiles, ctx.citizens, ctx.day, ctx.year, currentMonth);
   }
 
   const hasActiveConflict = ctx.tiles.some((t) => Boolean(t.conflict));
@@ -384,6 +394,8 @@ export function stepCitizenEcosystem(ctx: CitizenStepContext): {
       hasActiveConflict,
       batchIds.has(c.id),
       ctx.vehicles ?? [],
+      currentMonth,
+      ctx.year,
     );
   }
 
@@ -395,6 +407,7 @@ export function stepCitizenEcosystem(ctx: CitizenStepContext): {
         ctx.needsCalendarHoursDelta ?? ctx.calendarHoursDelta,
         ctx.day,
         ctx.year,
+        currentMonth,
       )
     : ctx.socialInteractions ?? [];
 

@@ -83,7 +83,11 @@ import {
 } from '../simulation/core/simulationClock';
 import { SimulationScheduler } from '../simulation/core/simulationScheduler';
 import { UrbanNavigationCache } from '../simulation/navigation/routeCache';
-import { computeBuildingAccess, computeFacingRoadRotation } from '../simulation/navigation/obstacleSystem';
+import {
+  computeBuildingAccess,
+  computeFacingRoadRotation,
+  tileKey,
+} from '../simulation/navigation/obstacleSystem';
 import {
   normalizeCitizensForLivingWorld,
   stepCitizenEcosystem,
@@ -366,10 +370,16 @@ function buildLivingWorldRuntime(
   existingHouseholds: Household[] = [],
 ) {
   normalizeCitizensForLivingWorld(citizens, year, day);
-  let households = reconcileHouseholds(tiles, citizens, existingHouseholds, day, year, {
-    includeUnhoused: true,
-  });
-  const workplaces = reconcileWorkplaces(tiles, citizens, day, year);
+  let households = reconcileHouseholds(
+    tiles,
+    citizens,
+    existingHouseholds,
+    day,
+    year,
+    { includeUnhoused: true },
+    month,
+  );
+  const workplaces = reconcileWorkplaces(tiles, citizens, day, year, month);
 
   if (politics) {
     const syncCycle = processHouseholdMonthlyEconomy({
@@ -395,7 +405,8 @@ function buildLivingWorldRuntime(
     });
   }
 
-  navCache.ensureFresh(tiles, 1);
+  navCache.builtVersion = -1;
+  navCache.ensureFresh(tiles, 1, citizens);
   trafficSystemRuntime.vehicles = [];
   trafficSystemRuntime.signals = [];
   trafficSystemRuntime.transitLines = [];
@@ -468,7 +479,13 @@ export function buildFreshCityState(cityName = 'Nova Aurora', mayorName = 'Prefe
     [],
   );
   updateCitizenAttributesAndThoughts(citizens, tiles, indicators, economy);
-  const mayorObjectives = createInitialMayorObjectives(tiles, indicators, citizens);
+  const mayorObjectives = createInitialMayorObjectives(
+    tiles,
+    indicators,
+    citizens,
+    economy,
+    runtime.workplaces,
+  );
   const socialHistory: SocialMonthlySnapshot[] = indicators.socialIndicators
     ? [buildSocialMonthlySnapshot(1, 1, indicators.population, indicators.socialIndicators)]
     : [];
@@ -1539,6 +1556,7 @@ export function hydrateFromSnapshot(snap: unknown) {
     citizens,
     economy,
     false,
+    runtime.workplaces,
   ).objectives;
 
   return {
@@ -1838,10 +1856,16 @@ export const useGameStore = create<GameState>((set, get) => ({
       }
       return { ...c };
     });
-    const households = reconcileHouseholds(tiles, updatedCitizens, state.households, state.day, state.year, {
-      includeUnhoused: true,
-    });
-    const workplaces = reconcileWorkplaces(tiles, updatedCitizens, state.day, state.year);
+    const households = reconcileHouseholds(
+      tiles,
+      updatedCitizens,
+      state.households,
+      state.day,
+      state.year,
+      { includeUnhoused: true },
+      state.month,
+    );
+    const workplaces = reconcileWorkplaces(tiles, updatedCitizens, state.day, state.year, state.month);
     const nextIndicators = {
       ...state.indicators,
       housingCapacity: grid.housingCapacity,
@@ -1858,6 +1882,7 @@ export const useGameStore = create<GameState>((set, get) => ({
       updatedCitizens,
       economy,
       false,
+      workplaces,
     );
 
     set((s) => ({
@@ -2029,6 +2054,7 @@ export const useGameStore = create<GameState>((set, get) => ({
       result.citizens,
       result.economy,
       true,
+      result.workplaces,
     );
     const updatedEconomy =
       objMonthStep.treasuryReward > 0
@@ -2148,6 +2174,7 @@ export const useGameStore = create<GameState>((set, get) => ({
         navCache,
         hourOfDay: stepHour,
         day: state.day,
+        month: state.month,
         year: state.year,
         physicalDt: stepPhysicalDt,
         calendarHoursDelta: stepCalendarHours,
@@ -2182,14 +2209,43 @@ export const useGameStore = create<GameState>((set, get) => ({
     let nextEconomy = state.economy;
     let nextObjectives = state.mayorObjectives;
     let objectiveToast: ToastNotice | null = null;
-    if (runNeedsAndStructure) {
+    if (anyBuiltCompleted) {
+      const grid = recomputeCityGridMetrics(state.tiles, nextEconomy, state.politics);
+      ecoHouseholds = reconcileHouseholds(
+        state.tiles,
+        nextCitizens,
+        ecoHouseholds,
+        state.day,
+        state.year,
+        { includeUnhoused: true },
+        state.month,
+      );
+      ecoWorkplaces = reconcileWorkplaces(
+        state.tiles,
+        nextCitizens,
+        state.day,
+        state.year,
+        state.month,
+      );
+      nextIndicators = {
+        ...nextIndicators,
+        housingCapacity: grid.housingCapacity,
+        jobsTotal: grid.jobsTotal,
+        safety: grid.avgSafety,
+        health: grid.avgHealth,
+        education: grid.avgEducation,
+        pollution: grid.avgPollution,
+      };
+    }
+
+    if (runNeedsAndStructure || anyBuiltCompleted) {
       const unmetCounts = { health: 0, education: 0, food: 0, work: 0, housing: 0, leisure: 0 };
       for (let i = 0; i < nextCitizens.length; i++) {
         const u = nextCitizens[i].unmetDemandCategory;
         if (u) unmetCounts[u] += 1;
       }
       nextIndicators = {
-        ...state.indicators,
+        ...nextIndicators,
         unmetNeeds: unmetCounts,
       };
       const objStep = reconcileMayorObjectives(
@@ -2197,8 +2253,9 @@ export const useGameStore = create<GameState>((set, get) => ({
         state.tiles,
         nextIndicators,
         nextCitizens,
-        state.economy,
+        nextEconomy,
         true,
+        ecoWorkplaces,
       );
       nextObjectives = objStep.objectives;
       if (objStep.treasuryReward > 0) {
@@ -2343,6 +2400,7 @@ export const useGameStore = create<GameState>((set, get) => ({
       result.citizens,
       result.economy,
       true,
+      result.workplaces,
     );
     const finalMonthEconomy =
       monthObjStep.treasuryReward > 0
@@ -2439,6 +2497,13 @@ export const useGameStore = create<GameState>((set, get) => ({
       state.showToast(message, tone);
     };
 
+    navCache.ensureFresh(
+      state.tiles,
+      state.gridVersion,
+      state.citizens,
+      trafficSystemRuntime.vehicles,
+    );
+
     if (state.activeTool === 'move') {
       if (!state.moveSourceTile) {
         if (tile.building && tile.building.type !== 'prefeitura') {
@@ -2484,18 +2549,84 @@ export const useGameStore = create<GameState>((set, get) => ({
       }));
       const sTile = tiles[src.z * GRID_SIZE + src.x];
       const dTile = tiles[z * GRID_SIZE + x];
-      dTile.building = sTile.building;
+      const movedBuilding = sTile.building!;
+      dTile.building = movedBuilding;
       dTile.ownerType = sTile.ownerType;
       dTile.ownerName = sTile.ownerName;
       dTile.concessionActive = false;
       alignMovedBuildingAccess(tiles, dTile, moveEval.effectiveRotation);
+      dTile.zone = inferBuildingZone(dTile);
+      if (dTile.building) {
+        dTile.building.zone = dTile.zone;
+      }
       sTile.building = null;
+      sTile.zone = 'none';
       sTile.concessionActive = false;
+
+      const movedTileKey = tileKey(dTile.x, dTile.z);
+      const updatedCitizens = state.citizens.map((c) => {
+        const next = { ...c };
+        if (next.residenceBuildingId === movedBuilding.id) {
+          next.homeTileKey = movedTileKey;
+        }
+        if (next.insideBuildingId === movedBuilding.id) {
+          next.x = dTile.x;
+          next.z = dTile.z;
+          next.targetX = dTile.x;
+          next.targetZ = dTile.z;
+          next.path = [];
+          next.pathIndex = 0;
+        }
+        return next;
+      });
+
       const economy = { ...state.economy, treasury: state.economy.treasury - BUILDING_MOVE_FEE };
-      recomputeCityGridMetrics(tiles, economy, state.politics);
+      const grid = recomputeCityGridMetrics(tiles, economy, state.politics);
+      const households = reconcileHouseholds(
+        tiles,
+        updatedCitizens,
+        state.households,
+        state.day,
+        state.year,
+        { includeUnhoused: true },
+        state.month,
+      );
+      const workplaces = reconcileWorkplaces(tiles, updatedCitizens, state.day, state.year, state.month);
+      let indicators = {
+        ...state.indicators,
+        housingCapacity: grid.housingCapacity,
+        jobsTotal: grid.jobsTotal,
+        safety: grid.avgSafety,
+        health: grid.avgHealth,
+        education: grid.avgEducation,
+        pollution: grid.avgPollution,
+      };
+      const objStep = reconcileMayorObjectives(
+        state.mayorObjectives,
+        tiles,
+        indicators,
+        updatedCitizens,
+        economy,
+        true,
+        workplaces,
+      );
+      if (objStep.treasuryReward > 0) {
+        economy.treasury += objStep.treasuryReward;
+      }
+      if (objStep.popularityReward > 0) {
+        indicators = {
+          ...indicators,
+          popularity: Math.min(99, indicators.popularity + objStep.popularityReward),
+        };
+      }
       set((s) => ({
         tiles,
+        citizens: updatedCitizens,
+        households,
+        workplaces,
         economy,
+        indicators,
+        mayorObjectives: objStep.objectives,
         moveSourceTile: null,
         selectedTileCoords: { x, z },
         gridVersion: s.gridVersion + 1,
@@ -2643,10 +2774,16 @@ export const useGameStore = create<GameState>((set, get) => ({
 
       const grid = recomputeCityGridMetrics(tiles, economy, state.politics);
       const updatedCitizens = state.citizens.map((c) => ({ ...c }));
-      const households = reconcileHouseholds(tiles, updatedCitizens, state.households, state.day, state.year, {
-        includeUnhoused: true,
-      });
-      const workplaces = reconcileWorkplaces(tiles, updatedCitizens, state.day, state.year);
+      const households = reconcileHouseholds(
+        tiles,
+        updatedCitizens,
+        state.households,
+        state.day,
+        state.year,
+        { includeUnhoused: true },
+        state.month,
+      );
+      const workplaces = reconcileWorkplaces(tiles, updatedCitizens, state.day, state.year, state.month);
       let indicators = {
         ...state.indicators,
         housingCapacity: grid.housingCapacity,
@@ -2664,6 +2801,7 @@ export const useGameStore = create<GameState>((set, get) => ({
         updatedCitizens,
         economy,
         true,
+        workplaces,
       );
       if (objStep.treasuryReward > 0) {
         economy.treasury += objStep.treasuryReward;
@@ -2732,14 +2870,52 @@ export const useGameStore = create<GameState>((set, get) => ({
     }
     const economy = { ...state.economy, treasury: state.economy.treasury - upgradeCost };
     const grid = recomputeCityGridMetrics(tiles, economy, state.politics);
+    const updatedCitizens = state.citizens.map((c) => ({ ...c }));
+    const households = reconcileHouseholds(
+      tiles,
+      updatedCitizens,
+      state.households,
+      state.day,
+      state.year,
+      { includeUnhoused: true },
+      state.month,
+    );
+    const workplaces = reconcileWorkplaces(tiles, updatedCitizens, state.day, state.year, state.month);
+    let indicators = {
+      ...state.indicators,
+      housingCapacity: grid.housingCapacity,
+      jobsTotal: grid.jobsTotal,
+      safety: grid.avgSafety,
+      health: grid.avgHealth,
+      education: grid.avgEducation,
+      pollution: grid.avgPollution,
+    };
+    const objStep = reconcileMayorObjectives(
+      state.mayorObjectives,
+      tiles,
+      indicators,
+      updatedCitizens,
+      economy,
+      true,
+      workplaces,
+    );
+    if (objStep.treasuryReward > 0) {
+      economy.treasury += objStep.treasuryReward;
+    }
+    if (objStep.popularityReward > 0) {
+      indicators = {
+        ...indicators,
+        popularity: Math.min(99, indicators.popularity + objStep.popularityReward),
+      };
+    }
     set((s) => ({
       tiles,
+      citizens: updatedCitizens,
+      households,
+      workplaces,
       economy,
-      indicators: {
-        ...s.indicators,
-        housingCapacity: grid.housingCapacity,
-        jobsTotal: grid.jobsTotal,
-      },
+      indicators,
+      mayorObjectives: objStep.objectives,
       gridVersion: s.gridVersion + 1,
       thematicVersion: s.thematicVersion + 1,
     }));
@@ -2820,10 +2996,16 @@ export const useGameStore = create<GameState>((set, get) => ({
       }
       return { ...c };
     });
-    const households = reconcileHouseholds(tiles, updatedCitizens, state.households, state.day, state.year, {
-      includeUnhoused: true,
-    });
-    const workplaces = reconcileWorkplaces(tiles, updatedCitizens, state.day, state.year);
+    const households = reconcileHouseholds(
+      tiles,
+      updatedCitizens,
+      state.households,
+      state.day,
+      state.year,
+      { includeUnhoused: true },
+      state.month,
+    );
+    const workplaces = reconcileWorkplaces(tiles, updatedCitizens, state.day, state.year, state.month);
     const nextIndicators = {
       ...state.indicators,
       housingCapacity: grid.housingCapacity,
@@ -2840,6 +3022,7 @@ export const useGameStore = create<GameState>((set, get) => ({
       updatedCitizens,
       economy,
       false,
+      workplaces,
     );
     trafficSystemRuntime.transitLines = [];
     set((s) => ({
@@ -3136,7 +3319,10 @@ export const useGameStore = create<GameState>((set, get) => ({
       return;
     }
 
-    const tiles = state.tiles.map((t) => ({ ...t }));
+    const tiles = state.tiles.map((t) => ({
+      ...t,
+      building: t.building ? { ...t.building } : null,
+    }));
     const target = tiles[z * GRID_SIZE + x];
     target.conflict = null;
 
@@ -3145,19 +3331,31 @@ export const useGameStore = create<GameState>((set, get) => ({
     if (method === 'housing') {
       target.ownerType = 'public';
       target.ownerName = 'Programa Habitacional';
-      target.building = {
-        id: `b_hab_${x}_${z}_${Date.now().toString(36)}`,
-        type: 'casa_popular',
-        level: 1,
-        rotation: 0,
-        ownerType: 'private',
-        ownerName: 'Cooperativa Habitacional',
-        powered: target.hasPower,
-        watered: target.hasWater,
-        connectedRoad: true,
-        builtAtDay: state.day,
-        condition: 100,
-      };
+      const autoRotation = computeFacingRoadRotation(tiles, x, z, 0);
+      const placed = initializeBuildingLifecycle(
+        {
+          id: `b_hab_${x}_${z}_${Date.now().toString(36)}`,
+          type: 'casa_popular',
+          level: 1,
+          rotation: autoRotation,
+          ownerType: 'private',
+          ownerName: 'Cooperativa Habitacional',
+          powered: target.hasPower,
+          watered: target.hasWater,
+          connectedRoad: true,
+          builtAtDay: (state.year - 1) * 360 + (state.month - 1) * 30 + state.day,
+          condition: 100,
+          occupantIds: [],
+          variantSeed: x * 41 + z * 83 + state.day,
+        },
+        state.timeConfig.creativeInstantBuild,
+      );
+      target.building = placed;
+      const access = computeBuildingAccess(tiles, target);
+      target.building.entranceTile = access.adjacentRoadTile ?? { x, z };
+      target.building.connectedRoad = Boolean(access.adjacentRoadTile);
+      target.zone = inferBuildingZone(target);
+      target.building.zone = target.zone;
       popDelta = 6;
       headline = 'Prefeitura entrega moradias populares e encerra disputa fundiária com acordo';
     } else if (method === 'mediate') {
@@ -3170,14 +3368,55 @@ export const useGameStore = create<GameState>((set, get) => ({
     }
 
     const economy = { ...state.economy, treasury: state.economy.treasury - cost };
-    recomputeCityGridMetrics(tiles, economy, state.politics);
+    const grid = recomputeCityGridMetrics(tiles, economy, state.politics);
+    const updatedCitizens = state.citizens.map((c) => ({ ...c }));
+    const households = reconcileHouseholds(
+      tiles,
+      updatedCitizens,
+      state.households,
+      state.day,
+      state.year,
+      { includeUnhoused: true },
+      state.month,
+    );
+    const workplaces = reconcileWorkplaces(tiles, updatedCitizens, state.day, state.year, state.month);
+    let indicators = {
+      ...state.indicators,
+      housingCapacity: grid.housingCapacity,
+      jobsTotal: grid.jobsTotal,
+      safety: grid.avgSafety,
+      health: grid.avgHealth,
+      education: grid.avgEducation,
+      pollution: grid.avgPollution,
+      popularity: Math.max(5, Math.min(99, state.indicators.popularity + popDelta)),
+    };
+    const objStep = reconcileMayorObjectives(
+      state.mayorObjectives,
+      tiles,
+      indicators,
+      updatedCitizens,
+      economy,
+      true,
+      workplaces,
+    );
+    if (objStep.treasuryReward > 0) {
+      economy.treasury += objStep.treasuryReward;
+    }
+    if (objStep.popularityReward > 0) {
+      indicators = {
+        ...indicators,
+        popularity: Math.min(99, indicators.popularity + objStep.popularityReward),
+      };
+    }
+
     set((s) => ({
       tiles,
+      citizens: updatedCitizens,
+      households,
+      workplaces,
       economy,
-      indicators: {
-        ...s.indicators,
-        popularity: Math.max(5, Math.min(99, s.indicators.popularity + popDelta)),
-      },
+      indicators,
+      mayorObjectives: objStep.objectives,
       news: [
         {
           id: `news_conf_${Date.now()}`,
