@@ -7,6 +7,7 @@ import {
   BUILDING_CATALOG,
 } from '../types/game';
 import { WORLD_SCALE } from '../simulation/worldScale';
+import { resolveBusShelterSide } from '../simulation/navigation/obstacleSystem';
 import { ProceduralTextureSet } from './proceduralTextures';
 import { BuildingMaterialLibrary } from './buildingModels';
 
@@ -592,12 +593,15 @@ export function buildConnectedRoadNetwork(
         });
       }
       if (isAve && ((tile.x * 3 + tile.z) % 5 === 0 || tile.busStop)) {
-        busStopCoords.push({
-          wx: wx - roadW / 2 - busGap,
-          wy: baseY + 0.05,
-          wz,
-          rotY: Math.PI / 2,
-        });
+        const side = resolveBusShelterSide(tiles, tile, 'NS');
+        if (side !== 0) {
+          busStopCoords.push({
+            wx: wx + side * (roadW / 2 + busGap),
+            wy: baseY + 0.05,
+            wz,
+            rotY: side === -1 ? Math.PI / 2 : -Math.PI / 2,
+          });
+        }
       }
     } else if (isStraightEW) {
       if (isAve) {
@@ -620,12 +624,15 @@ export function buildConnectedRoadNetwork(
         });
       }
       if (isAve && ((tile.x + tile.z * 3) % 5 === 0 || tile.busStop)) {
-        busStopCoords.push({
-          wx,
-          wy: baseY + 0.05,
-          wz: wz + roadW / 2 + busGap,
-          rotY: Math.PI,
-        });
+        const side = resolveBusShelterSide(tiles, tile, 'EW');
+        if (side !== 0) {
+          busStopCoords.push({
+            wx,
+            wy: baseY + 0.05,
+            wz: wz + side * (roadW / 2 + busGap),
+            rotY: side === 1 ? Math.PI : 0,
+          });
+        }
       }
     } else if (degree >= 3) {
       // Crosswalks (faixas de pedestres) at 3-way & 4-way intersections

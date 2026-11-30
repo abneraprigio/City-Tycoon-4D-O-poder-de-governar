@@ -901,36 +901,62 @@ export function stepCitizenBehaviorAndMotion(
         targetSpeed *= Math.max(0.45, dist / 0.28);
       }
 
-      // Personal-space lateral avoidance, right-hand pass deflection, queue braking, and pace sync
+      // Reciprocal RVO-inspired personal-space avoidance, right-hand pass deflection, and strict queue discipline
       let steerX = dirX;
       let steerZ = dirZ;
       const rightX = -dirZ;
       const rightZ = dirX;
+      const selfVx = dirX * targetSpeed;
+      const selfVz = dirZ * targetSpeed;
+      const safeSep = PEDESTRIAN_RADIUS * 2.4;
+
       for (let i = 0; i < allCitizens.length; i++) {
         const other = allCitizens[i];
         if (other.id === c.id || other.insideBuildingId) continue;
         const ox = c.x - other.x;
         const oz = c.z - other.z;
         const od = Math.hypot(ox, oz);
-        if (od > 0.0005 && od < 0.3) {
-          const towardOtherDot = ((-ox / od) * dirX) + ((-oz / od) * dirZ);
-          const otherFacingDot =
-            Math.sin(other.yaw ?? 0) * dirX + Math.cos(other.yaw ?? 0) * dirZ;
-          if (towardOtherDot > 0.35) {
-            if (od < PEDESTRIAN_RADIUS * 1.75) {
-              targetSpeed *= 0.25;
-            } else if ((other.currentSpeed ?? 0) < 0.03 && od < 0.17) {
-              targetSpeed *= 0.3;
-            } else {
-              targetSpeed = Math.min(targetSpeed, Math.max(metersToTile(0.65), (other.currentSpeed ?? baseSpeed) * 0.96));
-            }
-            if (otherFacingDot < -0.35) {
-              const passWeight = ((0.3 - od) / 0.3) * 0.85;
-              steerX += rightX * passWeight;
-              steerZ += rightZ * passWeight;
-            }
+        if (od <= 0.0005 || od > 0.44) continue;
+
+        const towardOtherDot = ((-ox / od) * dirX) + ((-oz / od) * dirZ);
+        const otherSpd = other.currentSpeed ?? 0;
+        const otherYaw = other.yaw ?? 0;
+        const otherDirX = Math.sin(otherYaw);
+        const otherDirZ = Math.cos(otherYaw);
+        const otherVx = otherDirX * otherSpd;
+        const otherVz = otherDirZ * otherSpd;
+        const headingDot = otherDirX * dirX + otherDirZ * dirZ;
+
+        // Relative velocity & time-to-closest-approach (RVO prediction)
+        const relX = -ox;
+        const relZ = -oz;
+        const rvx = selfVx - otherVx;
+        const rvz = selfVz - otherVz;
+        const rvSq = rvx * rvx + rvz * rvz;
+        const ttc = rvSq > 1e-6 ? Math.max(0, Math.min(1.4, -(relX * rvx + relZ * rvz) / rvSq)) : 0;
+        const minSep = Math.hypot(relX + rvx * ttc, relZ + rvz * ttc);
+
+        if (towardOtherDot > 0.32) {
+          if (od < PEDESTRIAN_RADIUS * 2.15) {
+            targetSpeed *= headingDot < -0.25 ? 0.55 : 0.12;
+          } else if (otherSpd < 0.03 && od < 0.2) {
+            targetSpeed *= 0.25;
+          } else if (headingDot > 0.5 && od < 0.26) {
+            // Queue following: pace behind pedestrian ahead without overtaking onto them
+            targetSpeed = Math.min(targetSpeed, Math.max(metersToTile(0.5), otherSpd * 0.92));
           }
-          const push = ((0.3 - od) / 0.3) * (od < PEDESTRIAN_RADIUS * 1.9 ? 1.15 : 0.48);
+
+          if (headingDot < -0.25 || minSep < safeSep) {
+            const urgency = Math.max((0.42 - od) / 0.42, (safeSep - minSep) / safeSep);
+            const passWeight = Math.min(1.4, Math.max(0.15, urgency * 1.15));
+            steerX += rightX * passWeight;
+            steerZ += rightZ * passWeight;
+          }
+        }
+
+        // Reciprocal separation force prevents body overlap even in dense crowds
+        if (od < 0.28) {
+          const push = ((0.28 - od) / 0.28) * (od < PEDESTRIAN_RADIUS * 2.0 ? 1.45 : 0.55);
           steerX += (ox / od) * push;
           steerZ += (oz / od) * push;
         }
@@ -941,6 +967,8 @@ export function stepCitizenBehaviorAndMotion(
       const collisionOpts = {
         allowedBuildingId: isFinalWaypoint ? c.targetBuildingId : null,
         vehicles,
+        agentCategory: 'pedestrian' as const,
+        agentHeightM: c.age <= 13 ? WORLD_SCALE.childAvgHeightM : WORLD_SCALE.adultAvgHeightM,
       };
       const lookX = c.x + dirX * 0.2;
       const lookZ = c.z + dirZ * 0.2;

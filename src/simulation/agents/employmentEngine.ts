@@ -1,6 +1,7 @@
 import { BUILDING_CATALOG, CitizenAgent, TileData, Workplace } from '../../types/game';
 import { tileKey } from '../navigation/obstacleSystem';
 import { recordCitizenLifeEvent } from './citizenHistory';
+import { inferCitizenEmploymentStatus } from '../society/socialConfig';
 
 function getRequiredEducation(type: string): 'Básico' | 'Médio' | 'Superior' {
   if (
@@ -72,13 +73,22 @@ export function reconcileWorkplaces(
 
   // First pass: keep valid existing employments within capacity
   for (const c of citizens) {
-    if (!c.employedAtId) continue;
+    if (!c.employedAtId) {
+      c.employmentStatus = inferCitizenEmploymentStatus(c);
+      if (c.age >= 64 && c.pensionIncome === undefined) {
+        c.pensionIncome = 1900;
+      }
+      continue;
+    }
     const wp = workplaces.get(c.employedAtId);
-    if (!wp || !wp.operational || wp.workerIds.length >= wp.capacity) {
+    const eligibleAge = c.age >= 18 && c.age < 64;
+    if (!eligibleAge || !wp || !wp.operational || wp.workerIds.length >= wp.capacity) {
       // Lay off cleanly if workplace demolished/closed/overcapacity
       c.employedAtId = null;
       c.employedAtName = null;
       c.income = 0;
+      c.salary = 0;
+      c.employmentStatus = inferCitizenEmploymentStatus(c);
       c.jobSatisfaction = 25;
       recordCitizenLifeEvent(c, {
         day,
@@ -91,12 +101,18 @@ export function reconcileWorkplaces(
     wp.workerIds.push(c.id);
     c.employedAtName = wp.name;
     c.income = Math.max(c.income, wp.averageWage);
+    c.salary = c.income;
+    c.employmentStatus = 'empregado';
+    c.unemploymentMonths = 0;
   }
 
   // Second pass: match unemployed adult citizens to open operational workplaces
   for (const c of citizens) {
     if (c.employedAtId) continue;
-    if (c.age < 18 || c.age >= 64) continue;
+    if (c.age < 18 || c.age >= 64) {
+      c.employmentStatus = inferCitizenEmploymentStatus(c);
+      continue;
+    }
 
     let bestWp: Workplace | null = null;
     let bestScore = -Infinity;
@@ -119,6 +135,9 @@ export function reconcileWorkplaces(
       c.employedAtId = bestWp.buildingId;
       c.employedAtName = bestWp.name;
       c.income = bestWp.averageWage;
+      c.salary = bestWp.averageWage;
+      c.employmentStatus = 'empregado';
+      c.unemploymentMonths = 0;
       c.jobSatisfaction = 72;
       c.needs.job = 86;
       recordCitizenLifeEvent(c, {
@@ -127,6 +146,8 @@ export function reconcileWorkplaces(
         category: 'trabalho',
         text: `Contratado(a) em ${bestWp.name}.`,
       });
+    } else {
+      c.employmentStatus = 'desempregado';
     }
   }
 

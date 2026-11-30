@@ -65,6 +65,23 @@ export function normalizeCitizensForLivingWorld(
     if (c.prevZ === undefined) c.prevZ = c.z;
     if (c.prevYaw === undefined) c.prevYaw = c.yaw;
     if (c.benchPhase === undefined) c.benchPhase = null;
+    if (c.salary === undefined) c.salary = c.employedAtId ? c.income : 0;
+    if (c.pensionIncome === undefined) c.pensionIncome = c.age >= 64 ? 1900 : 0;
+    if (c.benefitsReceived === undefined) c.benefitsReceived = 0;
+    if (!c.employmentStatus) {
+      c.employmentStatus = c.employedAtId
+        ? 'empregado'
+        : c.age >= 64
+          ? 'aposentado'
+          : c.age < 18
+            ? 'estudante'
+            : 'desempregado';
+    }
+    if (c.unemploymentMonths === undefined) c.unemploymentMonths = 0;
+    if (c.debt === undefined) c.debt = 0;
+    if (c.arrears === undefined) c.arrears = 0;
+    if (c.patrimony === undefined) c.patrimony = c.balance ?? 0;
+    if (!c.financialHistory) c.financialHistory = [];
   }
 }
 
@@ -328,7 +345,9 @@ export function stepCitizenEcosystem(ctx: CitizenStepContext): {
   let households = ctx.households;
   let workplaces = ctx.workplaces;
   if (ctx.runNeedsAndStructure || households.length === 0 || workplaces.length === 0) {
-    households = reconcileHouseholds(ctx.tiles, ctx.citizens, households, ctx.day, ctx.year);
+    households = reconcileHouseholds(ctx.tiles, ctx.citizens, households, ctx.day, ctx.year, {
+      includeUnhoused: true,
+    });
     workplaces = reconcileWorkplaces(ctx.tiles, ctx.citizens, ctx.day, ctx.year);
   }
 

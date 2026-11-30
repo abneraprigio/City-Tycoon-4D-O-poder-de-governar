@@ -12,9 +12,17 @@ import {
   computeBuildingAccess,
   isBuildingSolidObstacle,
   isWaterObstacle,
+  resolveBusShelterSide,
   tileAt,
   tileKey,
 } from './obstacleSystem';
+import {
+  canCategoriesCollide,
+  CollisionCategory,
+  doesTreeBlockAtHeight,
+  getVehicleSpecAndLane,
+  mapWorldObjectToCollisionCategory,
+} from './spatialSafety';
 
 export type WorldObjectKind =
   | 'building'
@@ -41,6 +49,7 @@ export interface UrbanWorldObject {
   id: string;
   kind: WorldObjectKind;
   category: WorldObjectCategory;
+  collisionCategory?: CollisionCategory;
   tileX: number;
   tileZ: number;
   x: number; // Tile-space center X
@@ -50,6 +59,9 @@ export interface UrbanWorldObject {
   halfW: number; // Tile-space half width (for 'box')
   halfD: number; // Tile-space half depth (for 'box')
   radius: number; // Tile-space radius (for 'circle' or bounding radius)
+  trunkRadius?: number;
+  canopyRadius?: number;
+  canopyMinY?: number;
   walkable: boolean;
   buildingId?: string;
   buildingType?: BuildingTypeId;
@@ -111,6 +123,8 @@ export interface CollisionQueryOptions {
   allowedSpotId?: string | null;
   vehicles?: RoadVehicleSim[];
   ignoreWalkable?: boolean;
+  agentCategory?: CollisionCategory;
+  agentHeightM?: number;
 }
 
 export interface CollisionHitInfo {
@@ -153,6 +167,9 @@ function rotateLocalOffsetRad(lx: number, lz: number, rad: number): [number, num
 }
 
 function addObjectToBuckets(registry: UrbanWorldRegistry, obj: UrbanWorldObject): void {
+  if (!obj.collisionCategory) {
+    obj.collisionCategory = mapWorldObjectToCollisionCategory(obj.kind, obj.category);
+  }
   registry.objects.push(obj);
   const extent = obj.shape === 'circle' ? obj.radius : Math.hypot(obj.halfW, obj.halfD);
   const minTx = Math.max(0, Math.floor(obj.x - extent - 0.5));
@@ -245,8 +262,8 @@ function getBuildingColliderSpec(type: BuildingTypeId): BuildingColliderSpec {
         bodyCenterZ: -0.04,
         bodyHalfW: 0.34,
         bodyHalfD: 0.28,
-        doorLocalX: 0.04,
-        doorHalfW: 0.16,
+        doorLocalX: 0.16,
+        doorHalfW: 0.15,
       };
     case 'restaurante':
       return {
@@ -394,36 +411,40 @@ export function buildUrbanWorldRegistry(tiles: TileData[]): UrbanWorldRegistry {
           });
         }
         if (isAve && ((tile.x * 3 + tile.z) % 5 === 0 || tile.busStop)) {
-          const bx = tile.x - busDistTile;
-          const bz = tile.z;
-          addObjectToBuckets(registry, {
-            id: `busstop_${tile.x}_${tile.z}`,
-            kind: 'bus_shelter',
-            category: 'furniture',
-            tileX: tile.x,
-            tileZ: tile.z,
-            x: bx,
-            z: bz,
-            rotationRad: 0,
-            shape: 'box',
-            halfW: 0.032,
-            halfD: 0.11,
-            radius: 0.115,
-            walkable: false,
-            label: 'Abrigo de Ônibus',
-          });
-          addInteractionSpot(registry, {
-            id: `spot_bus_${tile.x}_${tile.z}`,
-            kind: 'bus_wait',
-            tileX: tile.x,
-            tileZ: tile.z,
-            x: bx + 0.07,
-            z: bz,
-            approachX: bx + 0.09,
-            approachZ: bz,
-            yaw: Math.PI / 2,
-            occupiedByCitizenId: null,
-          });
+          const side = resolveBusShelterSide(tiles, tile, 'NS');
+          if (side !== 0) {
+            const bx = tile.x + side * busDistTile;
+            const bz = tile.z;
+            const waitOffset = side === -1 ? 1 : -1;
+            addObjectToBuckets(registry, {
+              id: `busstop_${tile.x}_${tile.z}`,
+              kind: 'bus_shelter',
+              category: 'furniture',
+              tileX: tile.x,
+              tileZ: tile.z,
+              x: bx,
+              z: bz,
+              rotationRad: 0,
+              shape: 'box',
+              halfW: 0.032,
+              halfD: 0.11,
+              radius: 0.115,
+              walkable: false,
+              label: 'Abrigo de Ônibus',
+            });
+            addInteractionSpot(registry, {
+              id: `spot_bus_${tile.x}_${tile.z}`,
+              kind: 'bus_wait',
+              tileX: tile.x,
+              tileZ: tile.z,
+              x: bx + waitOffset * 0.07,
+              z: bz,
+              approachX: bx + waitOffset * 0.09,
+              approachZ: bz,
+              yaw: side === -1 ? Math.PI / 2 : -Math.PI / 2,
+              occupiedByCitizenId: null,
+            });
+          }
         }
       } else if (isStraightEW) {
         if ((tile.x + tile.z) % 2 === 0) {
@@ -445,36 +466,40 @@ export function buildUrbanWorldRegistry(tiles: TileData[]): UrbanWorldRegistry {
           });
         }
         if (isAve && ((tile.x + tile.z * 3) % 5 === 0 || tile.busStop)) {
-          const bx = tile.x;
-          const bz = tile.z + busDistTile;
-          addObjectToBuckets(registry, {
-            id: `busstop_${tile.x}_${tile.z}`,
-            kind: 'bus_shelter',
-            category: 'furniture',
-            tileX: tile.x,
-            tileZ: tile.z,
-            x: bx,
-            z: bz,
-            rotationRad: 0,
-            shape: 'box',
-            halfW: 0.11,
-            halfD: 0.032,
-            radius: 0.115,
-            walkable: false,
-            label: 'Abrigo de Ônibus',
-          });
-          addInteractionSpot(registry, {
-            id: `spot_bus_${tile.x}_${tile.z}`,
-            kind: 'bus_wait',
-            tileX: tile.x,
-            tileZ: tile.z,
-            x: bx,
-            z: bz - 0.07,
-            approachX: bx,
-            approachZ: bz - 0.09,
-            yaw: Math.PI,
-            occupiedByCitizenId: null,
-          });
+          const side = resolveBusShelterSide(tiles, tile, 'EW');
+          if (side !== 0) {
+            const bx = tile.x;
+            const bz = tile.z + side * busDistTile;
+            const waitOffset = side === 1 ? -1 : 1;
+            addObjectToBuckets(registry, {
+              id: `busstop_${tile.x}_${tile.z}`,
+              kind: 'bus_shelter',
+              category: 'furniture',
+              tileX: tile.x,
+              tileZ: tile.z,
+              x: bx,
+              z: bz,
+              rotationRad: 0,
+              shape: 'box',
+              halfW: 0.11,
+              halfD: 0.032,
+              radius: 0.115,
+              walkable: false,
+              label: 'Abrigo de Ônibus',
+            });
+            addInteractionSpot(registry, {
+              id: `spot_bus_${tile.x}_${tile.z}`,
+              kind: 'bus_wait',
+              tileX: tile.x,
+              tileZ: tile.z,
+              x: bx,
+              z: bz + waitOffset * 0.07,
+              approachX: bx,
+              approachZ: bz + waitOffset * 0.09,
+              yaw: side === 1 ? Math.PI : 0,
+              occupiedByCitizenId: null,
+            });
+          }
         }
       } else if (degree >= 3) {
         addObjectToBuckets(registry, {
@@ -649,6 +674,9 @@ export function buildUrbanWorldRegistry(tiles: TileData[]): UrbanWorldRegistry {
           halfW: 0.045,
           halfD: 0.045,
           radius: 0.045,
+          trunkRadius: 0.045,
+          canopyRadius: 0.14,
+          canopyMinY: 2.05,
           walkable: false,
           buildingId: b.id,
           buildingType: b.type,
@@ -698,9 +726,9 @@ export function buildUrbanWorldRegistry(tiles: TileData[]): UrbanWorldRegistry {
         buildingType: b.type,
         label: 'Coreto do Parque',
       });
-      // 2 park benches with front-side approach points aligned to bench orientation
+      // 2 park benches with front-side approach points aligned to bench orientation & clear of pond/trees
       const parkBenches = [
-        { lx: 0.01, lz: 0.27, localRy: -0.35, ax: 0.045, az: 0.176, faceYaw: Math.PI - 0.35 },
+        { lx: -0.08, lz: 0.27, localRy: -0.22, ax: -0.058, az: 0.178, faceYaw: Math.PI - 0.22 },
         { lx: 0.26, lz: -0.09, localRy: Math.PI * 0.45, ax: 0.161, az: -0.106, faceYaw: -Math.PI * 0.55 },
       ];
       parkBenches.forEach((bd, idx) => {
@@ -761,6 +789,9 @@ export function buildUrbanWorldRegistry(tiles: TileData[]): UrbanWorldRegistry {
           halfW: 0.042,
           halfD: 0.042,
           radius: 0.042,
+          trunkRadius: 0.042,
+          canopyRadius: 0.14,
+          canopyMinY: 2.05,
           walkable: false,
           buildingId: b.id,
           buildingType: b.type,
@@ -807,7 +838,7 @@ export function buildUrbanWorldRegistry(tiles: TileData[]): UrbanWorldRegistry {
       },
     });
 
-    // Bakery sidewalk terrace umbrella/table collider
+    // Bakery sidewalk terrace umbrella/table & right planter colliders (outside door corridor)
     if (b.type === 'padaria') {
       const [tx, tz] = rotateLocalOffsetRad(-0.22, 0.34, rotRad);
       addObjectToBuckets(registry, {
@@ -828,6 +859,50 @@ export function buildUrbanWorldRegistry(tiles: TileData[]): UrbanWorldRegistry {
         buildingType: b.type,
         label: 'Mesa da Padaria',
       });
+      const [fx, fz] = rotateLocalOffsetRad(0.32, 0.32, rotRad);
+      addObjectToBuckets(registry, {
+        id: `hedge_${b.id}`,
+        kind: 'hedge',
+        category: 'vegetation',
+        tileX: tile.x,
+        tileZ: tile.z,
+        x: tile.x + fx,
+        z: tile.z + fz,
+        rotationRad: rotRad,
+        shape: 'box',
+        halfW: 0.048,
+        halfD: 0.032,
+        radius: 0.058,
+        walkable: false,
+        buildingId: b.id,
+        buildingType: b.type,
+        label: 'Floreira da Padaria',
+      });
+    }
+
+    // Restaurant flanking terrace tables (leaving central doorway x=0 clear)
+    if (b.type === 'restaurante') {
+      for (const lx of [-0.26, 0.26]) {
+        const [tx, tz] = rotateLocalOffsetRad(lx, 0.29, rotRad);
+        addObjectToBuckets(registry, {
+          id: `terrace_${b.id}_${lx}`,
+          kind: 'bench',
+          category: 'furniture',
+          tileX: tile.x,
+          tileZ: tile.z,
+          x: tile.x + tx,
+          z: tile.z + tz,
+          rotationRad: rotRad,
+          shape: 'circle',
+          halfW: 0.058,
+          halfD: 0.058,
+          radius: 0.058,
+          walkable: false,
+          buildingId: b.id,
+          buildingType: b.type,
+          label: 'Mesa do Restaurante',
+        });
+      }
     }
 
     // Perimeter walls & front fence segments (leaving explicit center gate opening around local x=0, z=+half)
@@ -913,7 +988,11 @@ function testCircleVsObject(
   pz: number,
   radius: number,
   obj: UrbanWorldObject,
+  agentHeightM: number = WORLD_SCALE.adultAvgHeightM,
 ): { hit: boolean; normalX: number; normalZ: number } {
+  if (obj.kind === 'tree') {
+    return doesTreeBlockAtHeight(px, pz, radius, obj, agentHeightM);
+  }
   if (obj.shape === 'circle') {
     const dx = px - obj.x;
     const dz = pz - obj.z;
@@ -1006,6 +1085,13 @@ export function isCircleBlocked(
         if (checked.has(obj.id)) continue;
         checked.add(obj.id);
         if (obj.walkable) continue;
+        if (
+          opts?.agentCategory &&
+          obj.collisionCategory &&
+          !canCategoriesCollide(opts.agentCategory, obj.collisionCategory)
+        ) {
+          continue;
+        }
 
         if (
           opts?.allowedSpotId &&
@@ -1035,7 +1121,7 @@ export function isCircleBlocked(
           }
         }
 
-        const res = testCircleVsObject(x, z, radius, obj);
+        const res = testCircleVsObject(x, z, radius, obj, opts?.agentHeightM);
         if (res.hit) {
           return {
             blocked: true,
@@ -1055,37 +1141,22 @@ export function isCircleBlocked(
     for (let vi = 0; vi < opts.vehicles.length; vi++) {
       const v = opts.vehicles[vi];
       if (!Number.isFinite(v.x) || !Number.isFinite(v.z)) continue;
-      if (Math.hypot(x - v.x, z - v.z) > 0.75) continue;
-      const dirX = Math.sin(v.yaw);
-      const dirZ = Math.cos(v.yaw);
-      const laneOff = v.role === 'bus' || v.role === 'cargo' || v.role === 'fire' ? 0.27 : 0.24;
-      const vx = v.x - dirZ * worldToTileOffset(laneOff);
-      const vz = v.z + dirX * worldToTileOffset(laneOff);
-      const spec =
-        v.role === 'bus'
-          ? WORLD_SCALE.vehicleSpecs.bus
-          : v.role === 'cargo'
-            ? WORLD_SCALE.vehicleSpecs.truck
-            : v.role === 'fire'
-              ? WORLD_SCALE.vehicleSpecs.fire
-              : v.role === 'ambulance'
-                ? WORLD_SCALE.vehicleSpecs.ambulance
-                : v.role === 'police'
-                  ? WORLD_SCALE.vehicleSpecs.police
-                  : WORLD_SCALE.vehicleSpecs.sedan;
+      if (Math.hypot(x - v.x, z - v.z) > 0.85) continue;
+      const vInfo = getVehicleSpecAndLane(v);
       const vehObj: UrbanWorldObject = {
         id: `veh_${v.id}`,
         kind: 'vehicle',
         category: 'infrastructure',
-        tileX: Math.round(vx),
-        tileZ: Math.round(vz),
-        x: vx,
-        z: vz,
+        collisionCategory: 'vehicle',
+        tileX: Math.round(vInfo.centerX),
+        tileZ: Math.round(vInfo.centerZ),
+        x: vInfo.centerX,
+        z: vInfo.centerZ,
         rotationRad: v.yaw,
         shape: 'box',
-        halfW: worldToTileOffset(spec.width) * 0.5,
-        halfD: worldToTileOffset(spec.length) * 0.5,
-        radius: worldToTileOffset(spec.length) * 0.5,
+        halfW: vInfo.obb.halfW,
+        halfD: vInfo.obb.halfD,
+        radius: Math.max(vInfo.obb.halfW, vInfo.obb.halfD),
         walkable: false,
         label: 'Veículo em circulação',
       };

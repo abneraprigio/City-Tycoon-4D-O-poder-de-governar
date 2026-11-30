@@ -2,6 +2,7 @@ import React from 'react';
 import {
   Activity,
   Award,
+  HeartHandshake,
   Landmark,
   Layers,
   MapPin,
@@ -12,6 +13,7 @@ import {
 } from 'lucide-react';
 import { DEVELOPMENT_LEVELS, ThematicMapMode } from '../types/game';
 import { LeftTabId, useGameStore } from '../store/useGameStore';
+import { SocialObservatoryDrawer } from './SocialObservatoryDrawer';
 
 const THEMATIC_LAYERS: { id: ThematicMapMode; label: string; hint: string }[] = [
   { id: 'normal', label: 'Mapa Normal', hint: 'Visualização realista padrão da cidade' },
@@ -57,6 +59,7 @@ export const LeftDock: React.FC = () => {
     { id: 'politics', label: 'Política', icon: <Scale className="w-4 h-4" /> },
     { id: 'planning', label: 'Planej.', icon: <Layers className="w-4 h-4" /> },
     { id: 'indicators', label: 'Índices', icon: <Activity className="w-4 h-4" /> },
+    { id: 'social', label: 'Social', icon: <HeartHandshake className="w-4 h-4" /> },
     { id: 'objectives', label: 'Metas', icon: <Target className="w-4 h-4" /> },
   ];
 
@@ -72,7 +75,7 @@ export const LeftDock: React.FC = () => {
         <button
           onClick={() => setActiveTool('select', null)}
           title="Selecionar terreno ou cidadão (Esc)"
-          className={`flex flex-col items-center justify-center w-14 py-2 rounded text-[11px] font-medium transition-colors ${
+          className={`flex flex-col items-center justify-center w-14 py-1.5 rounded text-[11px] font-medium transition-colors ${
             activeTool === 'select'
               ? 'bg-[#496B57] text-[#F2F0E8] font-semibold'
               : 'text-[#283B49] hover:bg-[#E6E2D6]'
@@ -88,7 +91,7 @@ export const LeftDock: React.FC = () => {
           <button
             key={tab.id}
             onClick={() => setActiveLeftTab(tab.id)}
-            className={`flex flex-col items-center justify-center w-14 py-2 rounded text-[11px] font-medium transition-colors ${
+            className={`flex flex-col items-center justify-center w-14 py-1.5 rounded text-[11px] font-medium transition-colors ${
               activeLeftTab === tab.id
                 ? 'bg-[#283B49] text-[#F2F0E8] font-semibold'
                 : 'text-[#283B49] hover:bg-[#E6E2D6]'
@@ -113,6 +116,8 @@ export const LeftDock: React.FC = () => {
                 ? 'Política & Câmara'
                 : activeLeftTab === 'planning'
                 ? 'Planejamento & Mapas'
+                : activeLeftTab === 'social'
+                ? 'Observatório Social'
                 : activeLeftTab === 'objectives'
                 ? 'Metas da Gestão'
                 : 'Indicadores Sociais'}
@@ -649,6 +654,9 @@ export const LeftDock: React.FC = () => {
                 ))}
               </div>
             )}
+
+            {/* 7. OBSERVATÓRIO SOCIAL */}
+            {activeLeftTab === 'social' && <SocialObservatoryDrawer />}
           </div>
         </div>
       )}

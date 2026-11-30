@@ -7,7 +7,12 @@ import {
   TileData,
   TrafficSignalNode,
 } from '../types/game';
-import { getTilePadElevation, tileToWorld, worldToTile } from './terrainAndRoads';
+import {
+  getTilePadElevation,
+  groundHeightAt,
+  tileToWorld,
+  worldToTile,
+} from './terrainAndRoads';
 import { getSignalAspectForDirection } from '../simulation/traffic/trafficSignals';
 import { WORLD_SCALE, getCitizenHeightWorld, metersToTile } from '../simulation/worldScale';
 import {
@@ -501,10 +506,10 @@ export function createTrafficAndCitizenSystem(
     roughness: 0.2,
   });
   const taillightMat = new THREE.MeshStandardMaterial({
-    color: 0xdc2626,
+    color: 0xffffff,
     emissive: new THREE.Color(0xef4444),
-    emissiveIntensity: 0.25,
-    roughness: 0.3,
+    emissiveIntensity: 0.35,
+    roughness: 0.28,
   });
   const beaconMat = new THREE.MeshStandardMaterial({
     color: 0x38bdf8,
@@ -552,6 +557,9 @@ export function createTrafficAndCitizenSystem(
 
   const vehicles: VehicleEntity[] = [];
   const vehicleWheelPhase = new Map<string, number>();
+  const vehicleVisY = new Map<string, number>();
+  const vehiclePitch = new Map<string, number>();
+  const citizenVisY = new Map<string, number>();
 
   // --- 2. Optional Loaded GLB Pools for Rigged Citizens & Vehicles ---
   const glbCharTemplates: Partial<Record<CharacterVariantKey, LoadedGltfAsset>> = {};
@@ -983,7 +991,13 @@ export function createTrafficAndCitizenSystem(
       const [wxCenter, wzCenter] = tileToWorld(interpTx, interpTz);
       const coords = worldToTile(wxCenter, wzCenter);
       const tile = coords ? tiles[coords[1] * GRID_SIZE + coords[0]] : null;
-      const roadBaseY = (tile ? getTilePadElevation(tile) : 0.06) + 0.058;
+      const targetRoadY = (tile ? getTilePadElevation(tile) : 0.06) + 0.058;
+      const prevVehY = vehicleVisY.get(sv.id);
+      const roadBaseY =
+        prevVehY !== undefined && !simPaused
+          ? THREE.MathUtils.lerp(prevVehY, targetRoadY, Math.min(1, 1 - Math.exp(-14 * dt)))
+          : targetRoadY;
+      vehicleVisY.set(sv.id, roadBaseY);
 
       const dirX = Math.sin(interpYaw);
       const dirZ = Math.cos(interpYaw);
@@ -996,6 +1010,18 @@ export function createTrafficAndCitizenSystem(
       const px = wxCenter - dirZ * laneOff;
       const pz = wzCenter + dirX * laneOff;
       const isBraking = sv.braking || sv.waitingAtSignal || sv.waitingForCrosswalk || sv.speed < 0.05;
+      const targetPitch = isBraking && sv.speed > 0.02 ? 0.022 : 0;
+      const prevPitch = vehiclePitch.get(sv.id) ?? 0;
+      const pitch = !simPaused
+        ? THREE.MathUtils.lerp(prevPitch, targetPitch, Math.min(1, 1 - Math.exp(-12 * dt)))
+        : prevPitch;
+      vehiclePitch.set(sv.id, pitch);
+
+      const rawYawDelta =
+        sv.prevYaw !== undefined
+          ? ((sv.yaw - sv.prevYaw + Math.PI * 3) % (Math.PI * 2)) - Math.PI
+          : 0;
+      const steerYaw = THREE.MathUtils.clamp(rawYawDelta * 2.4, -0.35, 0.35);
 
       vehicles.push({
         id: sv.id,
@@ -1022,7 +1048,7 @@ export function createTrafficAndCitizenSystem(
         const vr = pool[idx];
         vr.group.visible = true;
         vr.group.position.set(px, roadBaseY, pz);
-        vr.group.rotation.set(0, interpYaw, 0);
+        vr.group.rotation.set(pitch, interpYaw, 0);
         if (vr.bodyMat) {
           vr.bodyMat.color.setHex(sv.color);
         }
@@ -1037,7 +1063,7 @@ export function createTrafficAndCitizenSystem(
 
       // Body
       _dummy.position.set(px, roadBaseY + spec.wheelR + spec.bodyH * 0.5, pz);
-      _dummy.rotation.set(0, interpYaw, 0);
+      _dummy.rotation.set(pitch, interpYaw, 0);
       _dummy.scale.set(spec.bodyW, spec.bodyH, spec.bodyL);
       _dummy.updateMatrix();
       bodyInst.setMatrixAt(instBodyCount, _dummy.matrix);
@@ -1048,26 +1074,26 @@ export function createTrafficAndCitizenSystem(
       const cabX = px + dirX * spec.cabZOffset;
       const cabZ = pz + dirZ * spec.cabZOffset;
       _dummy.position.set(cabX, roadBaseY + spec.wheelR + spec.bodyH + spec.cabH * 0.45, cabZ);
-      _dummy.rotation.set(0, interpYaw, 0);
+      _dummy.rotation.set(pitch, interpYaw, 0);
       _dummy.scale.set(spec.cabW, spec.cabH, spec.cabL);
       _dummy.updateMatrix();
       cabInst.setMatrixAt(instBodyCount, _dummy.matrix);
       instBodyCount++;
 
-      // 4 Wheels + alloy rims rotating cleanly with traveled distance
+      // 4 Wheels + alloy rims rotating cleanly with traveled distance (front wheels steer)
       const wxOff = spec.bodyW * 0.48;
       const wzOff = spec.axleSpread;
-      const wheelOffsets: [number, number][] = [
-        [-wxOff, wzOff],
-        [wxOff, wzOff],
-        [-wxOff, -wzOff],
-        [wxOff, -wzOff],
+      const wheelOffsets: [number, number, boolean][] = [
+        [-wxOff, wzOff, true],
+        [wxOff, wzOff, true],
+        [-wxOff, -wzOff, false],
+        [wxOff, -wzOff, false],
       ];
-      for (const [lx, lz] of wheelOffsets) {
+      for (const [lx, lz, isFront] of wheelOffsets) {
         const wpx = px + lx * dirZ + lz * dirX;
         const wpz = pz - lx * dirX + lz * dirZ;
         _dummy.position.set(wpx, roadBaseY + spec.wheelR, wpz);
-        _dummy.rotation.set(wheelRotX, interpYaw, 0);
+        _dummy.rotation.set(wheelRotX, interpYaw + (isFront ? steerYaw : 0), 0);
         _dummy.scale.set(spec.wheelW, spec.wheelR, spec.wheelR);
         _dummy.updateMatrix();
         wheelInst.setMatrixAt(wheelCount, _dummy.matrix);
@@ -1075,29 +1101,32 @@ export function createTrafficAndCitizenSystem(
         wheelCount++;
       }
 
-      // Headlights & Taillights
+      // Headlights & Taillights (brake lights flare brightly on deceleration)
       const lightW = spec.bodyW * 0.34;
       const halfL = spec.bodyL * 0.502;
       const lightY = roadBaseY + spec.wheelR + spec.bodyH * 0.48;
       for (const side of [-1, 1]) {
         const lx = side * lightW;
         _dummy.position.set(px + lx * dirZ + halfL * dirX, lightY, pz - lx * dirX + halfL * dirZ);
-        _dummy.rotation.set(0, interpYaw, 0);
+        _dummy.rotation.set(pitch, interpYaw, 0);
         _dummy.scale.set(0.05, 0.035, 0.02);
         _dummy.updateMatrix();
         headLightInst.setMatrixAt(hlCount++, _dummy.matrix);
 
-        const tlScale = isBraking ? 1.55 : 1.0;
+        const tlScale = isBraking ? 1.65 : 1.0;
         _dummy.position.set(px + lx * dirZ - halfL * dirX, lightY, pz - lx * dirX - halfL * dirZ);
         _dummy.scale.set(0.055 * tlScale, 0.038 * tlScale, 0.02);
         _dummy.updateMatrix();
-        tailLightInst.setMatrixAt(tlCount++, _dummy.matrix);
+        tailLightInst.setMatrixAt(tlCount, _dummy.matrix);
+        _color.setHex(isBraking ? 0xff453a : 0x8a1c1c);
+        tailLightInst.setColorAt(tlCount, _color);
+        tlCount++;
       }
 
       // Emergency lightbar
       if (kind === 'police' || kind === 'ambulance' || kind === 'fire') {
         _dummy.position.set(cabX, roadBaseY + spec.wheelR + spec.bodyH + spec.cabH + 0.025, cabZ);
-        _dummy.rotation.set(0, interpYaw, 0);
+        _dummy.rotation.set(pitch, interpYaw, 0);
         _dummy.scale.set(spec.cabW * 0.68, 0.035, 0.065);
         _dummy.updateMatrix();
         beaconInst.setMatrixAt(beaconCount++, _dummy.matrix);
@@ -1126,6 +1155,7 @@ export function createTrafficAndCitizenSystem(
     rimInst.instanceMatrix.needsUpdate = true;
     headLightInst.instanceMatrix.needsUpdate = true;
     tailLightInst.instanceMatrix.needsUpdate = true;
+    if (tailLightInst.instanceColor) tailLightInst.instanceColor.needsUpdate = true;
     beaconInst.instanceMatrix.needsUpdate = true;
 
     // --- 3. Articulated Citizens (GLB SkinnedMesh + Procedural Fallback + Interpolation) ---
@@ -1154,7 +1184,23 @@ export function createTrafficAndCitizenSystem(
       const [wx, wz] = tileToWorld(interpTx, interpTz);
       const coords = worldToTile(wx, wz);
       const tile = coords ? tiles[coords[1] * GRID_SIZE + coords[0]] : null;
-      const groundY = (tile ? getTilePadElevation(tile) : 0.06) + (tile && tile.road !== 'none' ? 0.052 : 0.01);
+      let targetGroundY = groundHeightAt(wx, wz, tiles);
+      if (tile && tile.road !== 'none') {
+        const [rx, rz] = tileToWorld(tile.x, tile.z);
+        const roadHalf =
+          (tile.road === 'avenida' ? WORLD_SCALE.avenueAsphaltWidthU : WORLD_SCALE.streetAsphaltWidthU) * 0.5;
+        const onAsphalt = Math.max(Math.abs(wx - rx), Math.abs(wz - rz)) < roadHalf;
+        targetGroundY = getTilePadElevation(tile) + (onAsphalt ? 0.058 : 0.05);
+      } else if (tile && tile.building) {
+        const isLeisurePad = tile.building.type === 'praca' || tile.building.type === 'parque';
+        targetGroundY = getTilePadElevation(tile) + (isLeisurePad ? 0.032 : 0.015);
+      }
+      const prevCitY = citizenVisY.get(cit.id);
+      const groundY =
+        prevCitY !== undefined && !simPaused
+          ? THREE.MathUtils.lerp(prevCitY, targetGroundY, Math.min(1, 1 - Math.exp(-16 * dt)))
+          : targetGroundY;
+      citizenVisY.set(cit.id, groundY);
 
       const camDist = Math.hypot(wx - cameraTarget.x, wz - cameraTarget.z);
       const seed = cit.appearanceSeed ?? hashStr(cit.id);

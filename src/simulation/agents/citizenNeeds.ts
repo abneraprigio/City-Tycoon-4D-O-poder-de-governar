@@ -34,9 +34,14 @@ export function normalizeCitizenNeeds(c: CitizenAgent): void {
   if (c.needs.hunger === undefined) c.needs.hunger = 76;
   if (c.needs.leisure === undefined) c.needs.leisure = 68;
   if (c.needs.transport === undefined) c.needs.transport = 72;
-  if (c.balance === undefined) c.balance = Math.max(250, Math.round(c.income * 0.45));
-  if (c.monthlyExpenses === undefined) c.monthlyExpenses = Math.max(600, Math.round(c.income * 0.65));
+  if (c.balance === undefined) c.balance = Math.max(250, Math.round((c.salary ?? c.income) * 0.45));
+  if (c.monthlyExpenses === undefined) c.monthlyExpenses = Math.max(600, Math.round((c.salary ?? c.income) * 0.65));
   if (c.jobSatisfaction === undefined) c.jobSatisfaction = c.employedAtId ? 70 : 35;
+  if (c.foodSecurityScore === undefined) c.foodSecurityScore = 78;
+  if (c.foodSecurityState === undefined) c.foodSecurityState = 'segura';
+  if (c.vulnerabilityScore === undefined) c.vulnerabilityScore = 22;
+  if (c.vulnerabilityLevel === undefined) c.vulnerabilityLevel = 'baixa';
+  if (c.purchasingPower === undefined) c.purchasingPower = 60;
 }
 
 export function stepCitizenNeeds(
@@ -50,6 +55,9 @@ export function stepCitizenNeeds(
 
   const h = calendarHoursDelta;
   const b = c.behaviorState ?? 'AtHome';
+  const fsScore = c.foodSecurityScore ?? 78;
+  const foodRecoveryFactor =
+    fsScore >= 72 ? 1.0 : fsScore >= 50 ? 0.65 : fsScore >= 28 ? 0.32 : 0.12;
 
   let energyDelta = -3.2 * h;
   let hungerDelta = -4.2 * h;
@@ -60,10 +68,10 @@ export function stepCitizenNeeds(
     hungerDelta = -1.8 * h;
   } else if (b === 'AtHome') {
     energyDelta = 5.0 * h;
-    hungerDelta = 4.5 * h;
+    hungerDelta = 4.5 * h * foodRecoveryFactor;
     leisureDelta = 2.0 * h;
   } else if (b === 'Eating') {
-    hungerDelta = 48.0 * h;
+    hungerDelta = 48.0 * h * foodRecoveryFactor;
     leisureDelta = 6.0 * h;
   } else if (b === 'Working' || b === 'Studying') {
     energyDelta = -4.8 * h;
@@ -111,7 +119,7 @@ const PERSONALITY_WEIGHTS: Record<
 
 /**
  * Utility AI scorer combining schedule expectations, biological needs, personality,
- * and city issues (protests) into a coherent, non-erratic next intention.
+ * socioeconomic purchasing power, and city issues (protests) into a coherent intention.
  */
 export function evaluateCitizenIntent(
   c: CitizenAgent,
@@ -127,6 +135,8 @@ export function evaluateCitizenIntent(
   const energy = c.needs.energy ?? 75;
   const hunger = c.needs.hunger ?? 75;
   const leisure = c.needs.leisure ?? 65;
+  const purchasingPower = c.purchasingPower ?? 60;
+  const vulnerability = c.vulnerabilityScore ?? 22;
 
   // Critical needs override schedule gently
   if (c.health < 36) {
@@ -171,22 +181,35 @@ export function evaluateCitizenIntent(
   if (hunger < 30 || (scheduleSlot === 'lunch' && hunger < 62)) {
     return {
       goalType: 'eat',
-      thought: 'Vou comer alguma coisa na padaria ou mercado.',
+      thought:
+        (c.foodSecurityScore ?? 78) < 48
+          ? 'Buscando alimentos acessíveis ou refeição comunitária.'
+          : 'Vou comer alguma coisa na padaria ou mercado.',
       minDurationHours: 0.75,
       maxDurationHours: 1.4,
-      preferredBuildingTypes: ['padaria', 'restaurante', 'mercado'],
+      preferredBuildingTypes:
+        c.age <= 17
+          ? ['escola', 'padaria', 'mercado', 'restaurante']
+          : ['padaria', 'restaurante', 'mercado'],
     };
   }
 
-  // Genuine civic protest when deeply dissatisfied
+  // Genuine civic protest when deeply dissatisfied or severely unsupported
+  const severeSocialStrain = vulnerability >= 74 && (c.foodSecurityScore ?? 78) < 42;
   const discontent =
     c.happiness < 34 &&
     c.opinion < 36 &&
-    (indicators.unemploymentRate > 18 || indicators.housingDeficit > 40 || hasActiveConflict || economy.iptuRate > 3.1);
+    (indicators.unemploymentRate > 18 ||
+      indicators.housingDeficit > 40 ||
+      hasActiveConflict ||
+      economy.iptuRate > 3.1 ||
+      severeSocialStrain);
   if (discontent && hourOfDay >= 9 && hourOfDay <= 19 && (c.personality === 'comunitario' || c.opinion < 28)) {
     return {
       goalType: 'protest',
-      thought: 'A gestão precisa ouvir a população na praça!',
+      thought: severeSocialStrain
+        ? 'Cobrando apoio social e segurança alimentar da Prefeitura.'
+        : 'A gestão precisa ouvir a população na praça!',
       minDurationHours: 1.5,
       maxDurationHours: 3.2,
       preferredBuildingTypes: ['prefeitura', 'praca'],
@@ -205,7 +228,10 @@ export function evaluateCitizenIntent(
     }
     return {
       goalType: 'seek_job',
-      thought: 'Procurando uma oportunidade de emprego na cidade.',
+      thought:
+        (c.unemploymentMonths ?? 0) >= 2
+          ? 'Buscando recolocação urgente para sustentar a família.'
+          : 'Procurando uma oportunidade de emprego na cidade.',
       minDurationHours: 1.4,
       maxDurationHours: 2.8,
       preferredBuildingTypes: [
@@ -230,7 +256,9 @@ export function evaluateCitizenIntent(
     };
   }
 
-  // Score discretionary free-time options
+  // Score discretionary free-time options (purchasing power governs discretionary retail visits)
+  const canAffordDiscretionaryShop = purchasingPower >= 35 && (c.balance ?? 0) > 120;
+  const shopBaseScore = canAffordDiscretionaryShop ? 18 + purchasingPower * 0.22 : 4;
   const scores: Array<{ goal: EvaluatedIntent; score: number }> = [
     {
       goal: {
@@ -245,12 +273,14 @@ export function evaluateCitizenIntent(
     {
       goal: {
         goalType: 'shop',
-        thought: 'Fazendo compras no comércio local.',
+        thought: canAffordDiscretionaryShop
+          ? 'Fazendo compras no comércio local.'
+          : 'Pesquisando preços básicos no mercado.',
         minDurationHours: 0.85,
         maxDurationHours: 1.6,
         preferredBuildingTypes: ['mercado', 'loja', 'shopping', 'padaria'],
       },
-      score: ((c.balance ?? 500) > 180 ? 28 : 8) * p.shop + (100 - hunger) * 0.25,
+      score: shopBaseScore * p.shop + (100 - hunger) * 0.25,
     },
     {
       goal: {

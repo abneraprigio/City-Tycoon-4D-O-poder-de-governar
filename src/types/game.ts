@@ -260,6 +260,71 @@ export interface SocialInteraction {
   venueBuildingId?: string | null;
 }
 
+export type SocioeconomicClass =
+  | 'alta_vulnerabilidade'
+  | 'baixa_renda'
+  | 'classe_media_baixa'
+  | 'classe_media'
+  | 'classe_alta';
+
+export type FoodSecurityState =
+  | 'segura'
+  | 'inseguranca_leve'
+  | 'inseguranca_moderada'
+  | 'inseguranca_grave';
+
+export type VulnerabilityLevel = 'baixa' | 'moderada' | 'alta' | 'critica';
+
+export type HousingOccupancyMode =
+  | 'propria'
+  | 'alugada'
+  | 'cedida'
+  | 'financiada'
+  | 'sem_moradia';
+
+export type EmploymentStatus =
+  | 'empregado'
+  | 'desempregado'
+  | 'estudante'
+  | 'aposentado'
+  | 'dependente';
+
+export type SocialProgramId =
+  | 'auxilio_alimentar'
+  | 'transferencia_renda'
+  | 'auxilio_emergencial'
+  | 'apoio_habitacional'
+  | 'qualificacao_profissional';
+
+export interface CitizenFinancialRecord {
+  day: number;
+  month: number;
+  year: number;
+  income: number;
+  benefits: number;
+  expenses: number;
+  balance: number;
+  debt: number;
+  event: string;
+}
+
+export interface HouseholdFinancialSnapshot {
+  day: number;
+  month: number;
+  year: number;
+  totalIncome: number;
+  socialBenefits: number;
+  essentialExpenses: number;
+  nonEssentialExpenses: number;
+  housingCost: number;
+  reserves: number;
+  unmetExpenses: number;
+  arrears: number;
+  debt: number;
+  foodSecurityScore: number;
+  vulnerabilityScore: number;
+}
+
 export interface CitizenAgent {
   id: string;
   name: string;
@@ -344,6 +409,22 @@ export interface CitizenAgent {
   benchPhase?: 'approaching' | 'turning' | 'sitting' | 'standing_up' | null;
   benchTimer?: number;
   unmetDemandCategory?: 'health' | 'education' | 'food' | 'work' | 'housing' | 'leisure' | null;
+  // Sprint 01 — Individual Socioeconomic Continuity
+  salary?: number;
+  pensionIncome?: number;
+  benefitsReceived?: number;
+  employmentStatus?: EmploymentStatus;
+  unemploymentMonths?: number;
+  debt?: number;
+  arrears?: number;
+  purchasingPower?: number; // 0-100
+  consumptionCapacity?: number; // 0-100
+  patrimony?: number;
+  vulnerabilityScore?: number; // 0-100
+  vulnerabilityLevel?: VulnerabilityLevel;
+  foodSecurityScore?: number; // 0-100
+  foodSecurityState?: FoodSecurityState;
+  financialHistory?: CitizenFinancialRecord[];
 }
 
 export interface Household {
@@ -354,6 +435,34 @@ export interface Household {
   memberIds: string[];
   monthlyRent: number;
   happiness: number;
+  // Sprint 01 — Consolidated Household Economy
+  occupancyMode?: HousingOccupancyMode;
+  totalIncome?: number;
+  socialBenefits?: number;
+  reserves?: number;
+  housingCost?: number;
+  foodExpense?: number;
+  energyAndWaterExpense?: number;
+  transportExpense?: number;
+  healthExpense?: number;
+  educationExpense?: number;
+  essentialExpenses?: number;
+  nonEssentialExpenses?: number;
+  monthlyBalance?: number;
+  unmetExpenses?: number;
+  arrears?: number;
+  debt?: number;
+  foodSecurityScore?: number;
+  foodSecurityState?: FoodSecurityState;
+  foodInsecurityMonths?: number;
+  vulnerabilityScore?: number;
+  vulnerabilityLevel?: VulnerabilityLevel;
+  socioeconomicClass?: SocioeconomicClass;
+  assistanceProgramIds?: SocialProgramId[];
+  waitingForAssistance?: boolean;
+  unmetDemandPriority?: number;
+  lastProcessedPeriodKey?: string;
+  financialHistory?: HouseholdFinancialSnapshot[];
 }
 
 export interface Workplace {
@@ -458,6 +567,12 @@ export interface CitySimulationStats {
   roadNodes: number;
   cachedRoutes: number;
   collisionHits?: number;
+  physicalOverlaps?: number;
+  vehicleOverlaps?: number;
+  pedestrianOverlaps?: number;
+  staticOverlaps?: number;
+  reservedIntersections?: number;
+  rejectedPlacements?: number;
   worldObjects?: number;
 }
 
@@ -518,6 +633,84 @@ export interface EconomyState {
   };
 }
 
+export interface SocialProgramStatus {
+  id: SocialProgramId;
+  name: string;
+  active: boolean;
+  operational: boolean;
+  beneficiaries: number;
+  spent: number;
+  description: string;
+}
+
+export interface SocialAssistanceSummary {
+  allocatedBudget: number;
+  assistanceCap: number;
+  assistanceSpent: number;
+  remainingAssistanceBudget: number;
+  foodAidSpend: number;
+  cashTransferSpend: number;
+  beneficiaryHouseholds: number;
+  beneficiaryPopulationEstimate: number;
+  waitingHouseholds: number;
+  waitingPopulationEstimate: number;
+  eligibleHouseholds: number;
+  coverageRate: number; // 0-100
+  averageBenefitPerHousehold: number;
+  programs: SocialProgramStatus[];
+}
+
+export interface SocialSystemHooks {
+  housingStressRatio: number; // 0-100
+  informalityPressure: number; // 0-100
+  institutionalTrustDelta: number; // -20..+20
+  socialTensionIndex: number; // 0-100
+  migrationPushFactor: number; // -30..+30
+}
+
+export interface SocialMonthlySnapshot {
+  month: number;
+  year: number;
+  label: string;
+  population: number;
+  povertyRate: number;
+  extremePovertyRate: number;
+  foodInsecurityRate: number;
+  severeFoodInsecurityRate: number;
+  unemploymentRate: number;
+  averageHouseholdIncome: number;
+  averageFoodSecurity: number;
+  averageVulnerability: number;
+  assistanceCoverageRate: number;
+  assistanceSpent: number;
+}
+
+export interface CitySocialIndicators {
+  populationByClass: Record<SocioeconomicClass, number>;
+  classSharesPct: Record<SocioeconomicClass, number>;
+  povertyRate: number; // %
+  extremePovertyRate: number; // %
+  foodInsecurityRate: number; // %
+  severeFoodInsecurityRate: number; // %
+  realUnemploymentRate: number; // %
+  longTermUnemploymentRate: number; // %
+  averageHouseholdIncome: number;
+  medianHouseholdIncome: number;
+  averageHouseholdReserves: number;
+  householdDebtRate: number; // %
+  housingStressRate: number; // %
+  averageVulnerability: number; // 0-100
+  averageFoodSecurity: number; // 0-100
+  socialAssistanceCoverage: number; // 0-100
+  socialAssistanceQueue: number; // estimated people waiting
+  socialDemandPressure: number; // 0-100
+  agentSampleSize: number;
+  householdSampleSize: number;
+  isSmallSampleEstimate: boolean;
+  assistanceSummary: SocialAssistanceSummary;
+  hooks: SocialSystemHooks;
+}
+
 export interface CityIndicators {
   population: number;
   jobsTotal: number;
@@ -543,6 +736,7 @@ export interface CityIndicators {
     housing: number;
     leisure: number;
   };
+  socialIndicators?: CitySocialIndicators;
 }
 
 export interface Councilor {

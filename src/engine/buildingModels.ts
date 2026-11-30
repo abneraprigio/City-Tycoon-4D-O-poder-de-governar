@@ -738,7 +738,7 @@ export function buildProceduralBuildingMesh(
       addPart(g, _cyl1, mats.blueAccentMat, 0.32, 0.08 + h + 0.14, -0.32, 0.12, 0.2, 0.12);
       addHedgeAndFlowerbed(g, mats, -0.54, 0.05, 0.58, 0.34, 0.12, true);
       if (seed % 3 !== 2) {
-        addBrazilianTree(g, mats, 0.56, 0.05, -0.46, 0.78);
+        addBrazilianTree(g, mats, 0.64, 0.05, -0.62, 0.78);
       }
       break;
     }
@@ -773,7 +773,7 @@ export function buildProceduralBuildingMesh(
 
       addPart(g, _gable1, mats.terracottaRoofMat, -0.14, 0.08 + h, -0.04, 1.2, 0.4, 1.18);
       addHedgeAndFlowerbed(g, mats, -0.58, 0.05, 0.58, 0.4, 0.14, true);
-      addBrazilianTree(g, mats, -0.62, 0.05, -0.54, 0.88);
+      addBrazilianTree(g, mats, -0.7, 0.05, -0.66, 0.85);
       break;
     }
 
@@ -841,7 +841,7 @@ export function buildProceduralBuildingMesh(
       addPart(g, _box1, mats.stuccoWarmMats[0], -0.32, 0.395, 0.56, 0.22, 0.085, 0.265);
       addPart(g, _box1, mats.stuccoWarmMats[0], 0.32, 0.395, 0.56, 0.22, 0.085, 0.265);
       addPart(g, _box1, operational ? mats.nightGlowMat : mats.glassMat, -0.14, 0.24, 0.47, 0.68, 0.26, 0.04);
-      addPart(g, _box1, mats.woodMat, 0.38, 0.24, 0.47, 0.2, 0.34, 0.04); // Framed bakery entrance door
+      addPart(g, _box1, mats.woodMat, 0.32, 0.24, 0.47, 0.2, 0.34, 0.04); // Framed bakery entrance door
       addPart(g, _box1, mats.redAccentMat, 0, 0.53, 0.51, 0.9, 0.12, 0.05); // Signboard
       addPart(g, _gable1, mats.terracottaRoofMat, 0, 0.08 + h, -0.08, 1.42, 0.32, 1.18);
       addPart(g, _cyl1, mats.brickMat, -0.4, 0.08 + h + 0.24, -0.32, 0.11, 0.38, 0.11);
@@ -852,7 +852,7 @@ export function buildProceduralBuildingMesh(
       addPart(g, _coneRound, mats.redAccentMat, -0.44, 0.38, 0.68, 0.22, 0.11, 0.22);
       addPart(g, _box1, mats.woodMat, -0.57, 0.08, 0.68, 0.06, 0.06, 0.06);
       addPart(g, _box1, mats.woodMat, -0.31, 0.08, 0.68, 0.06, 0.06, 0.06);
-      addHedgeAndFlowerbed(g, mats, 0.56, 0.05, 0.64, 0.22, 0.12, true);
+      addHedgeAndFlowerbed(g, mats, 0.64, 0.05, 0.64, 0.2, 0.12, true);
       break;
     }
 
@@ -876,9 +876,12 @@ export function buildProceduralBuildingMesh(
       addPart(g, _box1, mats.brickMat, 0, 0.08 + h / 2, -0.22, 1.4, h, 0.96);
       addPart(g, _gable1, mats.terracottaRoofMat, 0, 0.08 + h, -0.22, 1.48, 0.32, 1.06);
       addPart(g, _box1, operational ? mats.nightGlowMat : mats.glassMat, 0, 0.36, 0.27, 1.12, 0.38, 0.05);
-      for (const ux of [-0.46, 0, 0.46]) {
+      // Centered entrance door & flanking terrace tables (keeps central corridor x=0 clear)
+      addPart(g, _box1, mats.woodMat, 0, 0.23, 0.28, 0.22, 0.32, 0.04);
+      for (const ux of [-0.52, 0.52]) {
+        addPart(g, _cyl1, mats.woodMat, ux, 0.14, 0.58, 0.14, 0.025, 0.14);
         addPart(g, _cyl1, mats.metalSteelMat, ux, 0.28, 0.58, 0.025, 0.42, 0.025);
-        addPart(g, _coneRound, ux === 0 ? mats.amberAccentMat : mats.redAccentMat, ux, 0.5, 0.58, 0.24, 0.13, 0.24);
+        addPart(g, _coneRound, ux < 0 ? mats.amberAccentMat : mats.redAccentMat, ux, 0.5, 0.58, 0.24, 0.13, 0.24);
       }
       break;
     }
@@ -1061,7 +1064,7 @@ export function buildProceduralBuildingMesh(
       addPart(g, _cyl1, mats.waterPoolMat, 0.3, 0.11, 0.28, 0.5, 0.03, 0.44);
       addPart(g, _cyl1, mats.woodMat, -0.35, 0.24, -0.25, 0.28, 0.3, 0.28);
       addPart(g, _coneRound, mats.terracottaRoofMat, -0.35, 0.46, -0.25, 0.36, 0.22, 0.36);
-      addParkBench(g, mats, 0.02, 0.1, 0.54, -0.35);
+      addParkBench(g, mats, -0.16, 0.1, 0.54, -0.22);
       addParkBench(g, mats, 0.52, 0.1, -0.18, Math.PI * 0.45);
       for (const [tx, tz, sc] of [
         [-0.65, 0.48, 1.05],

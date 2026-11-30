@@ -7,6 +7,7 @@ import {
   CameraMode,
   CitizenAgent,
   CitizenAppearance,
+  CitizenFinancialRecord,
   CitizenLifeEvent,
   CitizenLifeEventCategory,
   CitizenState,
@@ -18,14 +19,18 @@ import {
   DEVELOPMENT_LEVELS,
   EconomyState,
   EmergencyDispatch,
+  EmploymentStatus,
   EndGameOutcome,
   EndGameReport,
+  FoodSecurityState,
   GameEvent,
   GameEventChoice,
   GameTimeConfig,
   GraphicsQuality,
   GRID_SIZE,
   Household,
+  HouseholdFinancialSnapshot,
+  HousingOccupancyMode,
   InteractionTool,
   MayorObjective,
   MayorObjectiveCategory,
@@ -34,6 +39,9 @@ import {
   PoliticsState,
   RoadVehicleSim,
   SocialInteraction,
+  SocialMonthlySnapshot,
+  SocialProgramId,
+  SocioeconomicClass,
   SpeedValue,
   TerrainType,
   ThematicMapMode,
@@ -45,6 +53,7 @@ import {
   TransitLine,
   TutorialProgress,
   TutorialStepId,
+  VulnerabilityLevel,
   Workplace,
   ZoningType,
 } from '../types/game';
@@ -81,6 +90,11 @@ import {
 } from '../simulation/agents/citizenEngine';
 import { reconcileHouseholds } from '../simulation/agents/householdEngine';
 import { reconcileWorkplaces } from '../simulation/agents/employmentEngine';
+import { processHouseholdMonthlyEconomy } from '../simulation/society/householdEconomyEngine';
+import {
+  buildSocialMonthlySnapshot,
+  computeCitySocialIndicators,
+} from '../simulation/society/socialIndicators';
 import {
   createInitialTrafficState,
   stepTrafficEngine,
@@ -92,6 +106,16 @@ import {
   createInitialMayorObjectives,
   reconcileMayorObjectives,
 } from '../simulation/urban/mayorObjectives';
+import {
+  alignMovedBuildingAccess,
+  BUILDING_MOVE_FEE,
+  BuildPlacementEvaluation,
+  MovePlacementEvaluation,
+  PlacementValidationOptions,
+  validateBuildPlacement,
+  validateMovePlacement,
+} from '../simulation/urban/placementSystem';
+import { scanWorldPhysicalOverlaps } from '../simulation/navigation/spatialSafety';
 
 const navCache = new UrbanNavigationCache();
 const simClock = new SimulationClock();
@@ -102,9 +126,14 @@ simScheduler.register('stats', 0.45);
 const trafficSystemRuntime: TrafficSystemState = createInitialTrafficState();
 let citizenBatchCursor = 0;
 let pendingNeedsCalendarHours = 0;
+let rejectedPlacementsCounter = 0;
 
 export function getNavigationCache(): UrbanNavigationCache {
   return navCache;
+}
+
+export function getTrafficRuntimeState(): TrafficSystemState {
+  return trafficSystemRuntime;
 }
 
 export type LeftTabId =
@@ -113,6 +142,7 @@ export type LeftTabId =
   | 'politics'
   | 'planning'
   | 'indicators'
+  | 'social'
   | 'objectives';
 
 export type CameraPresetId = 'aerial' | 'neighborhood' | 'close' | 'contemplative';
@@ -153,23 +183,8 @@ export interface BuildUndoEntry {
   builtYear: number;
 }
 
-export interface BuildPlacementEvaluation {
-  valid: boolean;
-  reason: string | null;
-  buildType: BuildingTypeId;
-  name: string;
-  isRoad: boolean;
-  totalCost: number;
-  landCost: number;
-  buildCost: number;
-  monthlyCost: number;
-  monthlyRevenue: number;
-  hasPower: boolean;
-  hasWater: boolean;
-  hasRoadAccess: boolean;
-  impactSummary: string;
-  effectiveRotation: number;
-}
+export type { BuildPlacementEvaluation, MovePlacementEvaluation, PlacementValidationOptions };
+export { validateMovePlacement };
 
 export function evaluateBuildPlacement(
   tiles: TileData[],
@@ -180,101 +195,19 @@ export function evaluateBuildPlacement(
   developmentLevel: number,
   manualRotated: boolean,
   buildRotation: number,
+  options?: PlacementValidationOptions,
 ): BuildPlacementEvaluation {
-  const def = BUILDING_CATALOG[buildType];
-  const tile = getTile(tiles, x, z);
-
-  const emptyEval: BuildPlacementEvaluation = {
-    valid: false,
-    reason: 'Terreno fora dos limites do mapa.',
+  return validateBuildPlacement(
+    tiles,
+    x,
+    z,
     buildType,
-    name: def?.name ?? buildType,
-    isRoad: Boolean(def?.isRoad),
-    totalCost: def?.cost ?? 0,
-    landCost: 0,
-    buildCost: def?.cost ?? 0,
-    monthlyCost: def?.monthlyMaintenance ?? 0,
-    monthlyRevenue: def?.monthlyRevenue ?? 0,
-    hasPower: false,
-    hasWater: false,
-    hasRoadAccess: false,
-    impactSummary: '',
-    effectiveRotation: buildRotation,
-  };
-
-  if (!def || !tile) return emptyEval;
-
-  const isRoad = Boolean(def.isRoad);
-  const landCost =
-    !isRoad && tile.ownerType === 'available' ? Math.round(tile.landValue * 0.65) : 0;
-  const totalCost = def.cost + landCost;
-  const hasAdjacentRoad = [
-    getTile(tiles, x + 1, z),
-    getTile(tiles, x - 1, z),
-    getTile(tiles, x, z + 1),
-    getTile(tiles, x, z - 1),
-  ].some((n) => Boolean(n && n.road !== 'none'));
-
-  const effectiveRotation = isRoad
-    ? 0
-    : manualRotated
-    ? buildRotation
-    : computeFacingRoadRotation(tiles, x, z, buildRotation);
-
-  const impactParts: string[] = [];
-  if (def.housingCapacity > 0) impactParts.push(`+${def.housingCapacity} moradias`);
-  if (def.jobsProvided > 0) impactParts.push(`+${def.jobsProvided} vagas`);
-  if (def.powerProvided > 0) impactParts.push(`+${def.powerProvided} energia`);
-  if (def.waterProvided > 0) impactParts.push(`+${def.waterProvided} água`);
-  if (def.happinessBonus > 0) impactParts.push(`+${def.happinessBonus} lazer`);
-  if (def.safetyBonus > 0) impactParts.push(`+${def.safetyBonus} seg.`);
-  if (def.healthBonus > 0) impactParts.push(`+${def.healthBonus} saúde`);
-  if (def.educationBonus > 0) impactParts.push(`+${def.educationBonus} educ.`);
-  if (isRoad) impactParts.push('Conexão viária');
-  const impactSummary = impactParts.join(' · ') || 'Infraestrutura urbana';
-
-  let reason: string | null = null;
-  if (developmentLevel < def.unlockLevel) {
-    const reqName = DEVELOPMENT_LEVELS.find((d) => d.level === def.unlockLevel)?.name || '';
-    reason = `Desbloqueado no nível ${def.unlockLevel} (${reqName}).`;
-  } else if (tile.conflict) {
-    reason = 'Resolva o conflito fundiário antes de construir.';
-  } else if (isRoad) {
-    const roadType = def.id === 'avenida' ? 'avenida' : 'rua';
-    if (tile.building) {
-      reason = 'Demolir o imóvel antes de pavimentar este lote.';
-    } else if (tile.road === roadType) {
-      reason = 'Via deste padrão já instalada aqui.';
-    } else if (treasury < def.cost) {
-      reason = 'Orçamento público insuficiente.';
-    }
-  } else if (tile.building || tile.road !== 'none') {
-    reason = 'Este terreno já está ocupado.';
-  } else if (tile.terrain === 'waterfront' && def.category !== 'leisure') {
-    reason = 'Área de orla reservada para praças, parques e lazer.';
-  } else if (def.id === 'prefeitura' && tiles.some((t) => t.building?.type === 'prefeitura')) {
-    reason = 'A cidade já possui uma Prefeitura Municipal.';
-  } else if (treasury < totalCost) {
-    reason = `Saldo insuficiente (necessário R$ ${totalCost.toLocaleString('pt-BR')}).`;
-  }
-
-  return {
-    valid: reason === null,
-    reason,
-    buildType,
-    name: def.name,
-    isRoad,
-    totalCost,
-    landCost,
-    buildCost: def.cost,
-    monthlyCost: def.monthlyMaintenance,
-    monthlyRevenue: def.monthlyRevenue,
-    hasPower: tile.hasPower || def.powerProvided > 0,
-    hasWater: tile.hasWater || def.waterProvided > 0,
-    hasRoadAccess: isRoad || hasAdjacentRoad,
-    impactSummary,
-    effectiveRotation,
-  };
+    treasury,
+    developmentLevel,
+    manualRotated,
+    buildRotation,
+    options,
+  );
 }
 
 export interface ToastNotice {
@@ -311,6 +244,8 @@ export interface GameState {
   achievements: Achievement[];
   mayorObjectives: MayorObjective[];
   decisionLogs: DecisionLogEntry[];
+  socialHistory: SocialMonthlySnapshot[];
+  lastSocialNewsPeriod: Record<string, number>;
 
   activeEvent: GameEvent | null;
   endGameReport: EndGameReport | null;
@@ -357,6 +292,7 @@ export interface GameState {
   setTimePreset: (preset: TimePreset) => void;
   advanceToNextDay: () => void;
   advanceToMonthEnd: () => void;
+  advanceMonths: (count: number) => void;
   reportRenderFps: (fps: number) => void;
   setShowCitizenRoute: (show: boolean) => void;
   toggleBusStop: (x: number, z: number) => void;
@@ -425,16 +361,54 @@ function buildLivingWorldRuntime(
   timeConfig: GameTimeConfig,
   year: number,
   day: number,
+  month = 1,
+  politics?: PoliticsState,
+  existingHouseholds: Household[] = [],
 ) {
   normalizeCitizensForLivingWorld(citizens, year, day);
-  const households = reconcileHouseholds(tiles, citizens, [], day, year);
+  let households = reconcileHouseholds(tiles, citizens, existingHouseholds, day, year, {
+    includeUnhoused: true,
+  });
   const workplaces = reconcileWorkplaces(tiles, citizens, day, year);
+
+  if (politics) {
+    const syncCycle = processHouseholdMonthlyEconomy({
+      households,
+      citizens,
+      tiles,
+      economy,
+      politics,
+      population: indicators.population,
+      housingDeficit: indicators.housingDeficit,
+      day,
+      month,
+      year,
+      syncOnly: true,
+    });
+    households = syncCycle.households;
+    indicators.socialIndicators = computeCitySocialIndicators({
+      households,
+      citizens,
+      population: indicators.population,
+      macroUnemploymentRate: indicators.unemploymentRate,
+      assistanceSummary: syncCycle.assistanceSummary,
+    });
+  }
+
   navCache.ensureFresh(tiles, 1);
   trafficSystemRuntime.vehicles = [];
   trafficSystemRuntime.signals = [];
   trafficSystemRuntime.transitLines = [];
   trafficSystemRuntime.dispatches = [];
+  trafficSystemRuntime.reservedIntersections.clear();
+  trafficSystemRuntime.simTime = 0;
   stepTrafficEngine(trafficSystemRuntime, tiles, citizens, navCache, 0.05, timeConfig);
+  const overlapReport = scanWorldPhysicalOverlaps(
+    tiles,
+    navCache.worldRegistry,
+    citizens,
+    trafficSystemRuntime.vehicles,
+  );
 
   const simStats: CitySimulationStats = {
     fps: 60,
@@ -451,11 +425,14 @@ function buildLivingWorldRuntime(
     roadNodes: navCache.roadGraph.nodes.size,
     cachedRoutes: navCache.cacheCount,
     collisionHits: navCache.worldRegistry.collisionHits,
+    physicalOverlaps: overlapReport.total,
+    vehicleOverlaps: overlapReport.vehicleOverlaps,
+    pedestrianOverlaps: overlapReport.pedestrianOverlaps,
+    staticOverlaps: overlapReport.staticOverlaps,
+    reservedIntersections: trafficSystemRuntime.reservedIntersections.size,
+    rejectedPlacements: rejectedPlacementsCounter,
     worldObjects: navCache.worldRegistry.objects.length,
   };
-
-  void indicators;
-  void economy;
 
   return {
     households,
@@ -477,10 +454,24 @@ export function buildFreshCityState(cityName = 'Nova Aurora', mayorName = 'Prefe
   const indicators = createInitialIndicators();
   recomputeCityGridMetrics(tiles, economy, politics);
   const citizens = createInitialCitizens(tiles);
-  updateCitizenAttributesAndThoughts(citizens, tiles, indicators, economy);
   const timeConfig = createDefaultTimeConfig();
-  const runtime = buildLivingWorldRuntime(tiles, citizens, indicators, economy, timeConfig, 1, 1);
+  const runtime = buildLivingWorldRuntime(
+    tiles,
+    citizens,
+    indicators,
+    economy,
+    timeConfig,
+    1,
+    1,
+    1,
+    politics,
+    [],
+  );
+  updateCitizenAttributesAndThoughts(citizens, tiles, indicators, economy);
   const mayorObjectives = createInitialMayorObjectives(tiles, indicators, citizens);
+  const socialHistory: SocialMonthlySnapshot[] = indicators.socialIndicators
+    ? [buildSocialMonthlySnapshot(1, 1, indicators.population, indicators.socialIndicators)]
+    : [];
 
   return {
     cityName,
@@ -503,6 +494,8 @@ export function buildFreshCityState(cityName = 'Nova Aurora', mayorName = 'Prefe
     achievements: createInitialAchievements(),
     mayorObjectives,
     decisionLogs: [{ day: 1, year: 1, text: `Fundação administrativa de ${cityName}.` }],
+    socialHistory,
+    lastSocialNewsPeriod: {} as Record<string, number>,
     activeEvent: null as GameEvent | null,
     endGameReport: null as EndGameReport | null,
     auctionTile: null as { x: number; z: number } | null,
@@ -1023,9 +1016,178 @@ function validateCitizens(raw: unknown, tiles: TileData[]): CitizenAgent[] | nul
       history: Array.isArray(item.history)
         ? item.history.filter((h): h is string => typeof h === 'string').slice(-14)
         : undefined,
+      salary: isFiniteNum(item.salary) ? Math.max(0, Math.round(item.salary)) : undefined,
+      pensionIncome: isFiniteNum(item.pensionIncome) ? Math.max(0, Math.round(item.pensionIncome)) : undefined,
+      benefitsReceived: isFiniteNum(item.benefitsReceived) ? Math.max(0, Math.round(item.benefitsReceived)) : undefined,
+      monthlyExpenses: isFiniteNum(item.monthlyExpenses) ? Math.max(0, Math.round(item.monthlyExpenses)) : undefined,
+      employmentStatus:
+        typeof item.employmentStatus === 'string'
+          ? (item.employmentStatus as EmploymentStatus)
+          : undefined,
+      unemploymentMonths: isFiniteNum(item.unemploymentMonths)
+        ? Math.max(0, Math.round(item.unemploymentMonths))
+        : undefined,
+      debt: isFiniteNum(item.debt) ? Math.max(0, Math.round(item.debt)) : undefined,
+      arrears: isFiniteNum(item.arrears) ? Math.max(0, Math.round(item.arrears)) : undefined,
+      purchasingPower: isFiniteNum(item.purchasingPower)
+        ? clampNum(Math.round(item.purchasingPower), 0, 100)
+        : undefined,
+      consumptionCapacity: isFiniteNum(item.consumptionCapacity)
+        ? clampNum(Math.round(item.consumptionCapacity), 0, 100)
+        : undefined,
+      patrimony: isFiniteNum(item.patrimony) ? Math.max(0, Math.round(item.patrimony)) : undefined,
+      vulnerabilityScore: isFiniteNum(item.vulnerabilityScore)
+        ? clampNum(Math.round(item.vulnerabilityScore), 0, 100)
+        : undefined,
+      vulnerabilityLevel:
+        typeof item.vulnerabilityLevel === 'string'
+          ? (item.vulnerabilityLevel as VulnerabilityLevel)
+          : undefined,
+      foodSecurityScore: isFiniteNum(item.foodSecurityScore)
+        ? clampNum(Math.round(item.foodSecurityScore), 0, 100)
+        : undefined,
+      foodSecurityState:
+        typeof item.foodSecurityState === 'string'
+          ? (item.foodSecurityState as FoodSecurityState)
+          : undefined,
+      financialHistory: Array.isArray(item.financialHistory)
+        ? item.financialHistory
+            .filter(
+              (rec): rec is CitizenFinancialRecord =>
+                isPlainObject(rec) &&
+                isFiniteNum(rec.day) &&
+                isFiniteNum(rec.month) &&
+                isFiniteNum(rec.year) &&
+                isFiniteNum(rec.income) &&
+                isFiniteNum(rec.expenses) &&
+                isFiniteNum(rec.balance),
+            )
+            .slice(-12)
+            .map((rec) => ({
+              day: clampNum(Math.round(rec.day), 1, 30),
+              month: clampNum(Math.round(rec.month), 1, 12),
+              year: Math.max(1, Math.round(rec.year)),
+              income: Math.max(0, Math.round(rec.income)),
+              benefits: isFiniteNum(rec.benefits) ? Math.max(0, Math.round(rec.benefits)) : 0,
+              expenses: Math.max(0, Math.round(rec.expenses)),
+              balance: Math.max(0, Math.round(rec.balance)),
+              debt: isFiniteNum(rec.debt) ? Math.max(0, Math.round(rec.debt)) : 0,
+              event: typeof rec.event === 'string' ? rec.event.slice(0, 160) : 'Fechamento mensal',
+            }))
+        : undefined,
     });
   }
   return result;
+}
+
+const VALID_OCCUPANCY_MODES = new Set<HousingOccupancyMode>([
+  'propria',
+  'alugada',
+  'cedida',
+  'financiada',
+  'sem_moradia',
+]);
+const VALID_SOCIO_CLASSES = new Set<SocioeconomicClass>([
+  'alta_vulnerabilidade',
+  'baixa_renda',
+  'classe_media_baixa',
+  'classe_media',
+  'classe_alta',
+]);
+
+function validateHouseholds(raw: unknown): Household[] {
+  if (!Array.isArray(raw)) return [];
+  const parsed: Household[] = [];
+  for (const h of raw) {
+    if (!isPlainObject(h) || typeof h.id !== 'string' || !Array.isArray(h.memberIds)) continue;
+    parsed.push({
+      id: h.id.slice(0, 120),
+      surname: typeof h.surname === 'string' ? h.surname.slice(0, 60) : 'Morador',
+      residenceBuildingId:
+        typeof h.residenceBuildingId === 'string' ? h.residenceBuildingId.slice(0, 120) : null,
+      homeTileKey: typeof h.homeTileKey === 'string' ? h.homeTileKey.slice(0, 20) : null,
+      memberIds: h.memberIds.filter((id): id is string => typeof id === 'string').slice(0, 6),
+      monthlyRent: isFiniteNum(h.monthlyRent) ? Math.max(0, Math.round(h.monthlyRent)) : 0,
+      happiness: isFiniteNum(h.happiness) ? clampNum(Math.round(h.happiness), 0, 100) : 70,
+      occupancyMode: VALID_OCCUPANCY_MODES.has(h.occupancyMode as HousingOccupancyMode)
+        ? (h.occupancyMode as HousingOccupancyMode)
+        : undefined,
+      totalIncome: isFiniteNum(h.totalIncome) ? Math.max(0, Math.round(h.totalIncome)) : undefined,
+      socialBenefits: isFiniteNum(h.socialBenefits) ? Math.max(0, Math.round(h.socialBenefits)) : undefined,
+      reserves: isFiniteNum(h.reserves) ? Math.max(0, Math.round(h.reserves)) : undefined,
+      housingCost: isFiniteNum(h.housingCost) ? Math.max(0, Math.round(h.housingCost)) : undefined,
+      foodExpense: isFiniteNum(h.foodExpense) ? Math.max(0, Math.round(h.foodExpense)) : undefined,
+      energyAndWaterExpense: isFiniteNum(h.energyAndWaterExpense)
+        ? Math.max(0, Math.round(h.energyAndWaterExpense))
+        : undefined,
+      transportExpense: isFiniteNum(h.transportExpense) ? Math.max(0, Math.round(h.transportExpense)) : undefined,
+      healthExpense: isFiniteNum(h.healthExpense) ? Math.max(0, Math.round(h.healthExpense)) : undefined,
+      educationExpense: isFiniteNum(h.educationExpense) ? Math.max(0, Math.round(h.educationExpense)) : undefined,
+      essentialExpenses: isFiniteNum(h.essentialExpenses) ? Math.max(0, Math.round(h.essentialExpenses)) : undefined,
+      nonEssentialExpenses: isFiniteNum(h.nonEssentialExpenses)
+        ? Math.max(0, Math.round(h.nonEssentialExpenses))
+        : undefined,
+      monthlyBalance: isFiniteNum(h.monthlyBalance) ? Math.round(h.monthlyBalance) : undefined,
+      unmetExpenses: isFiniteNum(h.unmetExpenses) ? Math.max(0, Math.round(h.unmetExpenses)) : undefined,
+      arrears: isFiniteNum(h.arrears) ? Math.max(0, Math.round(h.arrears)) : undefined,
+      debt: isFiniteNum(h.debt) ? Math.max(0, Math.round(h.debt)) : undefined,
+      foodSecurityScore: isFiniteNum(h.foodSecurityScore)
+        ? clampNum(Math.round(h.foodSecurityScore), 0, 100)
+        : undefined,
+      foodSecurityState:
+        typeof h.foodSecurityState === 'string'
+          ? (h.foodSecurityState as FoodSecurityState)
+          : undefined,
+      foodInsecurityMonths: isFiniteNum(h.foodInsecurityMonths)
+        ? Math.max(0, Math.round(h.foodInsecurityMonths))
+        : undefined,
+      vulnerabilityScore: isFiniteNum(h.vulnerabilityScore)
+        ? clampNum(Math.round(h.vulnerabilityScore), 0, 100)
+        : undefined,
+      vulnerabilityLevel:
+        typeof h.vulnerabilityLevel === 'string'
+          ? (h.vulnerabilityLevel as VulnerabilityLevel)
+          : undefined,
+      socioeconomicClass: VALID_SOCIO_CLASSES.has(h.socioeconomicClass as SocioeconomicClass)
+        ? (h.socioeconomicClass as SocioeconomicClass)
+        : undefined,
+      assistanceProgramIds: Array.isArray(h.assistanceProgramIds)
+        ? h.assistanceProgramIds.filter((p): p is SocialProgramId => typeof p === 'string').slice(0, 6)
+        : undefined,
+      waitingForAssistance: typeof h.waitingForAssistance === 'boolean' ? h.waitingForAssistance : undefined,
+      unmetDemandPriority: isFiniteNum(h.unmetDemandPriority) ? Math.round(h.unmetDemandPriority) : undefined,
+      lastProcessedPeriodKey:
+        typeof h.lastProcessedPeriodKey === 'string' ? h.lastProcessedPeriodKey.slice(0, 20) : undefined,
+      financialHistory: Array.isArray(h.financialHistory)
+        ? h.financialHistory
+            .filter(
+              (f): f is HouseholdFinancialSnapshot =>
+                isPlainObject(f) &&
+                isFiniteNum(f.month) &&
+                isFiniteNum(f.year) &&
+                isFiniteNum(f.totalIncome) &&
+                isFiniteNum(f.essentialExpenses),
+            )
+            .slice(-12)
+        : undefined,
+    });
+  }
+  return parsed;
+}
+
+function validateSocialHistory(raw: unknown): SocialMonthlySnapshot[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter(
+      (s): s is SocialMonthlySnapshot =>
+        isPlainObject(s) &&
+        isFiniteNum(s.month) &&
+        isFiniteNum(s.year) &&
+        typeof s.label === 'string' &&
+        isFiniteNum(s.povertyRate) &&
+        isFiniteNum(s.foodInsecurityRate),
+    )
+    .slice(-12);
 }
 
 function validateGameEvent(raw: unknown): GameEvent | null {
@@ -1312,7 +1474,26 @@ export function hydrateFromSnapshot(snap: unknown) {
   };
 
   recomputeCityGridMetrics(tiles, economy, politics);
-  const runtime = buildLivingWorldRuntime(tiles, citizens, indicators, economy, timeConfig, year, day);
+  const existingHouseholds = validateHouseholds(snap.households);
+  const runtime = buildLivingWorldRuntime(
+    tiles,
+    citizens,
+    indicators,
+    economy,
+    timeConfig,
+    year,
+    day,
+    month,
+    politics,
+    existingHouseholds,
+  );
+  const parsedSocialHistory = validateSocialHistory(snap.socialHistory);
+  const socialHistory =
+    parsedSocialHistory.length > 0
+      ? parsedSocialHistory
+      : indicators.socialIndicators
+        ? [buildSocialMonthlySnapshot(month, year, indicators.population, indicators.socialIndicators)]
+        : [];
 
   let hydratedObjectives: MayorObjective[] | undefined;
   if (Array.isArray(snap.mayorObjectives)) {
@@ -1384,6 +1565,8 @@ export function hydrateFromSnapshot(snap: unknown) {
     achievements: baseAchievements,
     mayorObjectives,
     decisionLogs,
+    socialHistory,
+    lastSocialNewsPeriod: {} as Record<string, number>,
     activeEvent,
     endGameReport,
     auctionTile,
@@ -1655,7 +1838,9 @@ export const useGameStore = create<GameState>((set, get) => ({
       }
       return { ...c };
     });
-    const households = reconcileHouseholds(tiles, updatedCitizens, state.households, state.day, state.year);
+    const households = reconcileHouseholds(tiles, updatedCitizens, state.households, state.day, state.year, {
+      includeUnhoused: true,
+    });
     const workplaces = reconcileWorkplaces(tiles, updatedCitizens, state.day, state.year);
     const nextIndicators = {
       ...state.indicators,
@@ -1825,6 +2010,9 @@ export const useGameStore = create<GameState>((set, get) => ({
       indicators: state.indicators,
       politics: state.politics,
       citizens: state.citizens,
+      households: state.households,
+      socialHistory: state.socialHistory,
+      lastSocialNewsPeriod: state.lastSocialNewsPeriod,
       achievements: state.achievements,
       developmentLevel: state.developmentLevel,
       decisionLogs: state.decisionLogs,
@@ -1866,6 +2054,10 @@ export const useGameStore = create<GameState>((set, get) => ({
       indicators: updatedIndicators,
       politics: result.politics,
       citizens: result.citizens,
+      households: result.households,
+      workplaces: result.workplaces,
+      socialHistory: result.socialHistory,
+      lastSocialNewsPeriod: result.lastSocialNewsPeriod,
       news: updatedNews,
       achievements: result.achievements,
       mayorObjectives: objMonthStep.objectives,
@@ -1878,6 +2070,15 @@ export const useGameStore = create<GameState>((set, get) => ({
       thematicVersion: s.thematicVersion + 1,
     }));
     saveCityLocal(get().exportSnapshot());
+  },
+
+  advanceMonths: (count) => {
+    const safeCount = Math.max(0, Math.min(36, Math.round(count)));
+    for (let i = 0; i < safeCount; i++) {
+      const current = get();
+      if (current.endGameReport || current.activeEvent) break;
+      current.advanceToMonthEnd();
+    }
   },
 
   advanceSimulation: (dtSeconds) => {
@@ -2024,23 +2225,37 @@ export const useGameStore = create<GameState>((set, get) => ({
     const tEnd = typeof performance !== 'undefined' ? performance.now() : Date.now();
     const simStepMs = Number((tEnd - tStart).toFixed(2));
     const simStats: CitySimulationStats = dueChannels.has('stats')
-      ? {
-          fps: state.simStats.fps,
-          simStepMs,
-          activeNpcs: nextCitizens.length,
-          insideBuildingNpcs: nextCitizens.filter((c) => Boolean(c.insideBuildingId)).length,
-          blockedNpcs: nextCitizens.filter((c) => c.behaviorState === 'WaitingForPath').length,
-          activeVehicles: trafficSystemRuntime.vehicles.length,
-          busPassengers: trafficSystemRuntime.vehicles.reduce(
-            (acc, v) => acc + (v.passengerIds?.length ?? 0),
-            0,
-          ),
-          pedestrianNodes: navCache.pedestrianGraph.nodes.size,
-          roadNodes: navCache.roadGraph.nodes.size,
-          cachedRoutes: navCache.cacheCount,
-          collisionHits: navCache.worldRegistry.collisionHits,
-          worldObjects: navCache.worldRegistry.objects.length,
-        }
+      ? (() => {
+          const overlapReport = scanWorldPhysicalOverlaps(
+            state.tiles,
+            navCache.worldRegistry,
+            nextCitizens,
+            trafficSystemRuntime.vehicles,
+          );
+          return {
+            fps: state.simStats.fps,
+            simStepMs,
+            activeNpcs: nextCitizens.length,
+            insideBuildingNpcs: nextCitizens.filter((c) => Boolean(c.insideBuildingId)).length,
+            blockedNpcs: nextCitizens.filter((c) => c.behaviorState === 'WaitingForPath').length,
+            activeVehicles: trafficSystemRuntime.vehicles.length,
+            busPassengers: trafficSystemRuntime.vehicles.reduce(
+              (acc, v) => acc + (v.passengerIds?.length ?? 0),
+              0,
+            ),
+            pedestrianNodes: navCache.pedestrianGraph.nodes.size,
+            roadNodes: navCache.roadGraph.nodes.size,
+            cachedRoutes: navCache.cacheCount,
+            collisionHits: navCache.worldRegistry.collisionHits,
+            physicalOverlaps: overlapReport.total,
+            vehicleOverlaps: overlapReport.vehicleOverlaps,
+            pedestrianOverlaps: overlapReport.pedestrianOverlaps,
+            staticOverlaps: overlapReport.staticOverlaps,
+            reservedIntersections: trafficSystemRuntime.reservedIntersections.size,
+            rejectedPlacements: rejectedPlacementsCounter,
+            worldObjects: navCache.worldRegistry.objects.length,
+          };
+        })()
       : state.simStats;
 
     if (newAcc < safeSecondsPerDay) {
@@ -2108,6 +2323,9 @@ export const useGameStore = create<GameState>((set, get) => ({
       indicators: nextIndicators,
       politics: state.politics,
       citizens: nextCitizens,
+      households: ecoHouseholds,
+      socialHistory: state.socialHistory,
+      lastSocialNewsPeriod: state.lastSocialNewsPeriod,
       achievements: state.achievements,
       developmentLevel: state.developmentLevel,
       decisionLogs: state.decisionLogs,
@@ -2118,8 +2336,6 @@ export const useGameStore = create<GameState>((set, get) => ({
       hadDebtBefore,
     });
 
-    const reconciledHouseholds = reconcileHouseholds(result.tiles, result.citizens, ecoHouseholds, day, year);
-    const reconciledWorkplaces = reconcileWorkplaces(result.tiles, result.citizens, day, year);
     const monthObjStep = reconcileMayorObjectives(
       nextObjectives,
       result.tiles,
@@ -2153,8 +2369,10 @@ export const useGameStore = create<GameState>((set, get) => ({
       indicators: finalMonthIndicators,
       politics: result.politics,
       citizens: result.citizens,
-      households: reconciledHouseholds,
-      workplaces: reconciledWorkplaces,
+      households: result.households,
+      workplaces: result.workplaces,
+      socialHistory: result.socialHistory,
+      lastSocialNewsPeriod: result.lastSocialNewsPeriod,
       socialInteractions: ecoSocialInteractions,
       mayorObjectives: monthObjStep.objectives,
       trafficSignals: trafficSystemRuntime.signals,
@@ -2210,6 +2428,17 @@ export const useGameStore = create<GameState>((set, get) => ({
       return;
     }
 
+    const recordRejectedPlacement = (message: string, tone: ToastNotice['tone'] = 'error') => {
+      rejectedPlacementsCounter += 1;
+      set((s) => ({
+        simStats: {
+          ...s.simStats,
+          rejectedPlacements: rejectedPlacementsCounter,
+        },
+      }));
+      state.showToast(message, tone);
+    };
+
     if (state.activeTool === 'move') {
       if (!state.moveSourceTile) {
         if (tile.building && tile.building.type !== 'prefeitura') {
@@ -2230,13 +2459,23 @@ export const useGameStore = create<GameState>((set, get) => ({
         set({ moveSourceTile: null });
         return;
       }
-      if (tile.building || tile.road !== 'none' || tile.terrain === 'waterfront' || tile.conflict) {
-        state.showToast('Terreno de destino inválido ou ocupado.', 'error');
-        return;
-      }
-      const moveFee = 6000;
-      if (state.economy.treasury < moveFee) {
-        state.showToast('Saldo insuficiente para custo de realocação (R$ 6.000).', 'error');
+      const moveEval = validateMovePlacement(
+        state.tiles,
+        src.x,
+        src.z,
+        x,
+        z,
+        state.economy.treasury,
+        state.manualBuildRotated,
+        state.buildRotation,
+        {
+          registry: navCache.worldRegistry,
+          citizens: state.citizens,
+          vehicles: trafficSystemRuntime.vehicles,
+        },
+      );
+      if (!moveEval.valid) {
+        recordRejectedPlacement(moveEval.reason ?? 'Terreno de destino inválido ou ocupado.', 'error');
         return;
       }
       const tiles = state.tiles.map((t) => ({
@@ -2249,9 +2488,10 @@ export const useGameStore = create<GameState>((set, get) => ({
       dTile.ownerType = sTile.ownerType;
       dTile.ownerName = sTile.ownerName;
       dTile.concessionActive = false;
+      alignMovedBuildingAccess(tiles, dTile, moveEval.effectiveRotation);
       sTile.building = null;
       sTile.concessionActive = false;
-      const economy = { ...state.economy, treasury: state.economy.treasury - moveFee };
+      const economy = { ...state.economy, treasury: state.economy.treasury - BUILDING_MOVE_FEE };
       recomputeCityGridMetrics(tiles, economy, state.politics);
       set((s) => ({
         tiles,
@@ -2269,28 +2509,42 @@ export const useGameStore = create<GameState>((set, get) => ({
       const def = BUILDING_CATALOG[state.selectedBuildType];
       if (!def) return;
 
-      if (state.developmentLevel < def.unlockLevel) {
-        const reqName = DEVELOPMENT_LEVELS.find((d) => d.level === def.unlockLevel)?.name || '';
-        state.showToast(`Desbloqueado no nível ${def.unlockLevel} (${reqName}).`, 'warning');
-        return;
+      if (def.isRoad) {
+        const roadType = def.id === 'avenida' ? 'avenida' : 'rua';
+        if (tile.road === roadType && !tile.building && !tile.conflict) return;
       }
 
-      if (tile.conflict) {
-        state.showToast('Resolva o conflito fundiário neste terreno antes de construir.', 'warning');
+      const evaluation = evaluateBuildPlacement(
+        state.tiles,
+        x,
+        z,
+        state.selectedBuildType,
+        state.economy.treasury,
+        state.developmentLevel,
+        state.manualBuildRotated,
+        state.buildRotation,
+        {
+          registry: navCache.worldRegistry,
+          citizens: state.citizens,
+          vehicles: trafficSystemRuntime.vehicles,
+        },
+      );
+
+      if (!evaluation.valid) {
+        const tone: ToastNotice['tone'] =
+          evaluation.blockedByAgent === 'pedestrian' ||
+          evaluation.blockedByAgent === 'vehicle' ||
+          evaluation.blockedByAgent === 'static' ||
+          evaluation.reason?.includes('Saldo') ||
+          evaluation.reason?.includes('Demolir')
+            ? 'error'
+            : 'warning';
+        recordRejectedPlacement(evaluation.reason ?? 'Local inválido para construção.', tone);
         return;
       }
 
       if (def.isRoad) {
         const roadType = def.id === 'avenida' ? 'avenida' : 'rua';
-        if (tile.building) {
-          state.showToast('Demolir o imóvel antes de pavimentar este lote.', 'error');
-          return;
-        }
-        if (tile.road === roadType) return;
-        if (state.economy.treasury < def.cost) {
-          state.showToast('Orçamento público insuficiente.', 'error');
-          return;
-        }
         const undoEntry: BuildUndoEntry = {
           kind: 'road',
           x,
@@ -2326,33 +2580,7 @@ export const useGameStore = create<GameState>((set, get) => ({
         return;
       }
 
-      // Building placement
-      if (tile.building || tile.road !== 'none') {
-        state.showToast('Este terreno já está ocupado.', 'error');
-        return;
-      }
-
-      if (tile.terrain === 'waterfront' && def.category !== 'leisure') {
-        state.showToast('Área de orla reservada para praças, parques e lazer.', 'warning');
-        return;
-      }
-
-      if (def.id === 'prefeitura' && state.tiles.some((t) => t.building?.type === 'prefeitura')) {
-        state.showToast('A cidade já possui uma Prefeitura Municipal.', 'warning');
-        return;
-      }
-
-      const landAcquisitionCost = tile.ownerType === 'available' ? Math.round(tile.landValue * 0.65) : 0;
-      const totalCost = def.cost + landAcquisitionCost;
-
-      if (state.economy.treasury < totalCost) {
-        state.showToast(
-          `Saldo insuficiente (necessário R$ ${totalCost.toLocaleString('pt-BR')}).`,
-          'error',
-        );
-        return;
-      }
-
+      const totalCost = evaluation.totalCost;
       const undoOwnerBefore = tile.ownerType;
       const undoOwnerNameBefore = tile.ownerName;
       const undoConcessionBefore = tile.concessionActive;
@@ -2366,9 +2594,7 @@ export const useGameStore = create<GameState>((set, get) => ({
       target.ownerType = isPublic ? 'public' : 'private';
       target.ownerName = isPublic ? 'Prefeitura Municipal' : 'Empreendimento Privado';
       target.concessionActive = false;
-      const autoRotation = state.manualBuildRotated
-        ? state.buildRotation
-        : computeFacingRoadRotation(tiles, x, z, state.buildRotation);
+      const autoRotation = evaluation.effectiveRotation;
       const placed = initializeBuildingLifecycle(
         {
           id: `b_${def.id}_${x}_${z}_${Date.now().toString(36)}`,
@@ -2417,7 +2643,9 @@ export const useGameStore = create<GameState>((set, get) => ({
 
       const grid = recomputeCityGridMetrics(tiles, economy, state.politics);
       const updatedCitizens = state.citizens.map((c) => ({ ...c }));
-      const households = reconcileHouseholds(tiles, updatedCitizens, state.households, state.day, state.year);
+      const households = reconcileHouseholds(tiles, updatedCitizens, state.households, state.day, state.year, {
+        includeUnhoused: true,
+      });
       const workplaces = reconcileWorkplaces(tiles, updatedCitizens, state.day, state.year);
       let indicators = {
         ...state.indicators,
@@ -2592,7 +2820,9 @@ export const useGameStore = create<GameState>((set, get) => ({
       }
       return { ...c };
     });
-    const households = reconcileHouseholds(tiles, updatedCitizens, state.households, state.day, state.year);
+    const households = reconcileHouseholds(tiles, updatedCitizens, state.households, state.day, state.year, {
+      includeUnhoused: true,
+    });
     const workplaces = reconcileWorkplaces(tiles, updatedCitizens, state.day, state.year);
     const nextIndicators = {
       ...state.indicators,
@@ -3165,6 +3395,7 @@ export const useGameStore = create<GameState>((set, get) => ({
     clearCityLocal();
     simClock.reset();
     pendingNeedsCalendarHours = 0;
+    rejectedPlacementsCounter = 0;
     const fresh = buildFreshCityState(cityName, mayorName);
     set((s) => ({
       ...fresh,
@@ -3198,6 +3429,7 @@ export const useGameStore = create<GameState>((set, get) => ({
       hadDebtBefore: s.hadDebtBefore,
       tiles: s.tiles,
       citizens: s.citizens,
+      households: s.households,
       economy: s.economy,
       indicators: s.indicators,
       politics: s.politics,
@@ -3205,6 +3437,7 @@ export const useGameStore = create<GameState>((set, get) => ({
       achievements: s.achievements,
       mayorObjectives: s.mayorObjectives,
       decisionLogs: s.decisionLogs,
+      socialHistory: s.socialHistory,
       activeEvent: s.activeEvent,
       endGameReport: s.endGameReport,
       auctionTile: s.auctionTile,
@@ -3219,6 +3452,7 @@ export const useGameStore = create<GameState>((set, get) => ({
     }
     simClock.reset();
     pendingNeedsCalendarHours = 0;
+    rejectedPlacementsCounter = 0;
     set((s) => ({
       ...hydrated,
       selectedTileCoords: null,

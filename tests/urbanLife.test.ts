@@ -5,6 +5,7 @@ import {
   evaluateBuildPlacement,
   hydrateFromSnapshot,
   useGameStore,
+  validateMovePlacement,
 } from '../src/store/useGameStore';
 import { getTile } from '../src/simulation/tickEngine';
 import { UrbanNavigationCache } from '../src/simulation/navigation/routeCache';
@@ -17,12 +18,23 @@ import {
   tileKey,
 } from '../src/simulation/navigation/obstacleSystem';
 import {
+  buildUrbanWorldRegistry,
   findAvailableInteractionSpot,
   isCircleBlocked,
   reconcileInteractionSpotReservations,
   reserveInteractionSpot,
   sweepSegmentCapsule,
 } from '../src/simulation/navigation/worldRegistry';
+import { computeSpatialAudioMix } from '../src/audio/ambientAudio';
+import {
+  canCategoriesCollide,
+  doesTreeBlockAtHeight,
+  getVehicleObb,
+  scanWorldPhysicalOverlaps,
+  smoothVehicleCornerPath,
+  testObbOverlap,
+  tryReserveIntersection,
+} from '../src/simulation/navigation/spatialSafety';
 import {
   WORLD_SCALE,
   getCitizenHeightWorld,
@@ -1188,15 +1200,17 @@ test('25. Saída bloqueada de banco mantém cidadão em standing_up e libera ap�
   const barrierId = 'temp_exit_barrier';
   const barrierObj = {
     id: barrierId,
-    tileKey: tileKey(pracaTile.x, pracaTile.z),
-    kind: 'fence' as const,
-    category: 'barrier' as const,
+    tileX: pracaTile.x,
+    tileZ: pracaTile.z,
+    kind: 'perimeter_wall' as const,
+    category: 'fence' as const,
     x: blockX,
     z: blockZ,
     halfW: 0.18,
     halfD: 0.18,
     radius: 0.18,
-    yaw: 0,
+    rotationRad: 0,
+    shape: 'box' as const,
     walkable: false,
     label: 'Barreira Saída',
   };
@@ -1263,22 +1277,26 @@ test('26. Saída bloqueada de edifício mantém cidadão dentro do imóvel em Wa
   const reg = cache.worldRegistry;
   const midX = (access.entrancePoint.x + access.sidewalkPoint.x) * 0.5;
   const midZ = (access.entrancePoint.z + access.sidewalkPoint.z) * 0.5;
+  const blockerTileX = Math.round(access.sidewalkPoint.x);
+  const blockerTileZ = Math.round(access.sidewalkPoint.z);
   const blocker = {
     id: 'door_exit_blocker',
-    tileKey: tileKey(Math.round(access.sidewalkPoint.x), Math.round(access.sidewalkPoint.z)),
-    kind: 'fence' as const,
-    category: 'barrier' as const,
+    tileX: blockerTileX,
+    tileZ: blockerTileZ,
+    kind: 'perimeter_wall' as const,
+    category: 'fence' as const,
     x: midX,
     z: midZ,
     halfW: 0.55,
     halfD: 0.55,
     radius: 0.55,
-    yaw: 0,
+    rotationRad: 0,
+    shape: 'box' as const,
     walkable: false,
     label: 'Obra na Porta',
   };
   reg.objects.push(blocker);
-  const bKey = blocker.tileKey;
+  const bKey = tileKey(blockerTileX, blockerTileZ);
   const bucket = reg.spatialBuckets.get(bKey) ?? [];
   bucket.push(blocker);
   reg.spatialBuckets.set(bKey, bucket);
@@ -1433,7 +1451,7 @@ test('29. Aparência determinística e SocialInteraction pareia e conclui conver
 
 test('30. Eventos de vida emergentes (CitizenLifeEvent) sincronizam lifeEvents e history sem duplicatas', () => {
   const fresh = buildFreshCityState('Teste Eventos Vida', 'Prefeito');
-  const c = { ...fresh.citizens[0], lifeEvents: [], history: [] };
+  const c: CitizenAgent = { ...fresh.citizens[0], lifeEvents: [], history: [] };
 
   recordCitizenLifeEvent(c, {
     day: 4,
@@ -1504,6 +1522,486 @@ test('31. MayorObjectives refletem déficits reais, recompensam conclusão e pre
   );
 });
 
+test('32. Matriz de colisão, copa vs tronco de árvore e SAT OBB diferenciam obstrução de sobreposição real', () => {
+  assert.equal(canCategoriesCollide('pedestrian', 'terrain'), false);
+  assert.equal(canCategoriesCollide('pedestrian', 'building'), true);
+  assert.equal(canCategoriesCollide('pedestrian', 'vehicle'), true);
+  assert.equal(canCategoriesCollide('vehicle', 'building'), true);
 
+  // Tree trunk blocks at human height (~1.72m) only inside trunkRadius, while canopy above 2.05m clears
+  const treeObj = {
+    id: 'test_tree',
+    kind: 'tree' as const,
+    category: 'vegetation' as const,
+    collisionCategory: 'vegetation' as const,
+    tileX: 5,
+    tileZ: 5,
+    x: 5,
+    z: 5,
+    rotationRad: 0,
+    shape: 'circle' as const,
+    halfW: 0.045,
+    halfD: 0.045,
+    radius: 0.045,
+    trunkRadius: 0.045,
+    canopyRadius: 0.16,
+    canopyMinY: 2.05,
+    walkable: false,
+  };
+  assert.equal(doesTreeBlockAtHeight(5.12, 5.0, 0.06, treeObj, 1.72).hit, false, 'Pedestre passa sob a copa fora do tronco');
+  assert.equal(doesTreeBlockAtHeight(5.05, 5.0, 0.06, treeObj, 1.72).hit, true, 'Tronco sólido bloqueia pedestre');
+  assert.equal(doesTreeBlockAtHeight(5.12, 5.0, 0.06, treeObj, 2.4).hit, true, 'Copa acima de 2.05m bloqueia volume alto');
 
+  // Exact SAT OBB test
+  const boxA = { x: 4, z: 4, halfW: 0.2, halfD: 0.4, rotationRad: 0 };
+  const boxB = { x: 4.35, z: 4, halfW: 0.2, halfD: 0.4, rotationRad: 0 };
+  const boxC = { x: 4.5, z: 4, halfW: 0.2, halfD: 0.4, rotationRad: 0 };
+  assert.equal(testObbOverlap(boxA, boxB).overlap, true);
+  assert.equal(testObbOverlap(boxA, boxC).overlap, false);
 
+  // Initial city boots with zero real physical overlaps (collisionHits = prevented attempts != physicalOverlaps)
+  const fresh = buildFreshCityState('Teste Física Limpa', 'Prefeito');
+  assert.equal(fresh.simStats.physicalOverlaps, 0, 'Cidade inicial deve ter zero sobreposições físicas reais');
+});
+
+test('33. Reserva dinâmica de cruzamento, distância de seguimento e suavização de curva evitam colisão veicular', () => {
+  const fresh = buildFreshCityState('Teste Tráfego Seguro', 'Prefeito');
+  const cache = new UrbanNavigationCache();
+  cache.ensureFresh(fresh.tiles, 1);
+  const cfg = createDefaultTimeConfig();
+  const traffic = createInitialTrafficState();
+
+  // Pick a real intersection node from roadGraph
+  const intNode = Array.from(cache.roadGraph.nodes.values()).find((n) => n.isIntersection)!;
+  assert.ok(intNode, 'Cidade piloto deve possuir cruzamentos');
+
+  const vEast = {
+    id: 'v_east',
+    role: 'commuter' as const,
+    color: 0x1e40af,
+    x: intNode.x - 0.65,
+    z: intNode.z,
+    yaw: Math.PI / 2,
+    speed: 0.45,
+    maxSpeed: 0.68,
+    originTileKey: tileKey(intNode.x, intNode.z),
+    destTileKey: tileKey(intNode.x, intNode.z),
+    path: [{ x: intNode.x - 0.65, z: intNode.z }, { x: intNode.x, z: intNode.z }],
+    pathIndex: 1,
+    waitingAtSignal: false,
+    waitingForCrosswalk: false,
+    braking: false,
+    stoppedTime: 0,
+  };
+  const vNorth = {
+    ...vEast,
+    id: 'v_north',
+    x: intNode.x,
+    z: intNode.z + 0.65,
+    yaw: Math.PI,
+    path: [{ x: intNode.x, z: intNode.z + 0.65 }, { x: intNode.x, z: intNode.z }],
+  };
+
+  assert.equal(
+    tryReserveIntersection(traffic.reservedIntersections, intNode.id, vEast, 1, 0, cache.roadGraph.nodes, 1.0),
+    true,
+  );
+  assert.equal(
+    tryReserveIntersection(traffic.reservedIntersections, intNode.id, vNorth, 0, -1, cache.roadGraph.nodes, 1.0),
+    false,
+    'Veículo perpendicular não pode reservar cruzamento já ocupado em direção conflitante',
+  );
+
+  // Corner smoothing keeps curve points inside the corner road tile
+  const smoothed = smoothVehicleCornerPath([
+    { x: intNode.x, z: intNode.z + 1 },
+    { x: intNode.x, z: intNode.z },
+    { x: intNode.x + 1, z: intNode.z },
+  ]);
+  assert.ok(smoothed.length > 3, 'Curva de 90 graus deve gerar pontos suaves intermediários');
+  for (const pt of smoothed) {
+    assert.ok(Number.isFinite(pt.x) && Number.isFinite(pt.z));
+  }
+
+  // Step full traffic engine across 4 seconds: vehicles stay OBB-disjoint (0 vehicleOverlaps)
+  for (let i = 0; i < 80; i++) {
+    stepTrafficEngine(traffic, fresh.tiles, fresh.citizens, cache, 0.05, cfg);
+    const report = scanWorldPhysicalOverlaps(fresh.tiles, cache.worldRegistry, [], traffic.vehicles);
+    assert.equal(report.vehicleOverlaps, 0, `Sobreposição veicular detectada no tick ${i}: ${report.items.map((x) => x.reason).join('; ')}`);
+    // Check OBB validity
+    for (const v of traffic.vehicles) {
+      const obb = getVehicleObb(v);
+      assert.ok(obb.halfW > 0 && obb.halfD > 0);
+    }
+  }
+});
+
+test('34. RVO recíproco mantém dois pedestres sem sobreposição ao cruzar um corredor estreito', () => {
+  const fresh = buildFreshCityState('Teste RVO Pedestres', 'Prefeito');
+  const cache = new UrbanNavigationCache();
+  cache.ensureFresh(fresh.tiles, 1);
+  const cfg = createDefaultTimeConfig();
+
+  const swNode = Array.from(cache.pedestrianGraph.nodes.values()).find((n) => n.kind === 'sidewalk')!;
+  const a: CitizenAgent = {
+    ...fresh.citizens[0],
+    insideBuildingId: null,
+    benchPhase: null,
+    occupiedSpotId: null,
+    x: swNode.x - 0.8,
+    z: swNode.z,
+    yaw: Math.PI / 2,
+    currentSpeed: 0.1,
+    path: [{ x: swNode.x + 0.8, z: swNode.z }],
+    pathIndex: 0,
+    behaviorState: 'WalkingToDestination',
+    decisionCooldown: 5,
+    activityUntilHour: 0,
+  };
+  const b: CitizenAgent = {
+    ...fresh.citizens[1],
+    insideBuildingId: null,
+    benchPhase: null,
+    occupiedSpotId: null,
+    x: swNode.x + 0.8,
+    z: swNode.z,
+    yaw: -Math.PI / 2,
+    currentSpeed: 0.1,
+    path: [{ x: swNode.x - 0.8, z: swNode.z }],
+    pathIndex: 0,
+    behaviorState: 'WalkingToDestination',
+    decisionCooldown: 5,
+    activityUntilHour: 0,
+  };
+
+  let minCenterDist = Infinity;
+  for (let i = 0; i < 60; i++) {
+    stepCitizenBehaviorAndMotion(
+      a, [a, b], fresh.tiles, cache, 10, 2, 0.05, 0.002, cfg, fresh.indicators, fresh.economy, false, false, [],
+    );
+    stepCitizenBehaviorAndMotion(
+      b, [a, b], fresh.tiles, cache, 10, 2, 0.05, 0.002, cfg, fresh.indicators, fresh.economy, false, false, [],
+    );
+    minCenterDist = Math.min(minCenterDist, Math.hypot(a.x - b.x, a.z - b.z));
+  }
+  assert.ok(
+    minCenterDist >= WORLD_SCALE.pedestrianRadiusTile * 1.35,
+    `Pedestres devem manter separação mínima sem sobreposição (dist=${minCenterDist.toFixed(4)})`,
+  );
+});
+
+test('35. Sistema de posicionamento seguro rejeita colisão com pedestre, veículo, orla e registra rejectedPlacements', () => {
+  resetStore();
+  const s0 = useGameStore.getState();
+  const cache = new UrbanNavigationCache();
+  cache.ensureFresh(s0.tiles, 1);
+
+  const freeLot = s0.tiles.find(
+    (t) =>
+      !t.building &&
+      t.road === 'none' &&
+      t.terrain !== 'waterfront' &&
+      !t.conflict &&
+      s0.tiles.some((nb) => nb.road !== 'none' && Math.abs(nb.x - t.x) + Math.abs(nb.z - t.z) === 1),
+  )!;
+  assert.ok(freeLot, 'Deve existir lote livre para testar posicionamento');
+
+  // Pedestrian standing inside lot blocks placement
+  const pedOnLot: CitizenAgent = {
+    ...s0.citizens[0],
+    insideBuildingId: null,
+    x: freeLot.x + 0.05,
+    z: freeLot.z - 0.04,
+  };
+  const pedEval = evaluateBuildPlacement(
+    s0.tiles,
+    freeLot.x,
+    freeLot.z,
+    'casa_popular',
+    s0.economy.treasury,
+    s0.developmentLevel,
+    false,
+    0,
+    { registry: cache.worldRegistry, citizens: [pedOnLot], vehicles: [] },
+  );
+  assert.equal(pedEval.valid, false);
+  assert.equal(pedEval.blockedByAgent, 'pedestrian');
+
+  // Pedestrian walking on adjacent sidewalk does NOT falsely block empty lot
+  const adjRoad = s0.tiles.find(
+    (nb) => nb.road !== 'none' && Math.abs(nb.x - freeLot.x) + Math.abs(nb.z - freeLot.z) === 1,
+  )!;
+  const dirToLotX = freeLot.x - adjRoad.x;
+  const dirToLotZ = freeLot.z - adjRoad.z;
+  const pedOnSidewalk: CitizenAgent = {
+    ...s0.citizens[0],
+    insideBuildingId: null,
+    x: adjRoad.x + dirToLotX * 0.445,
+    z: adjRoad.z + dirToLotZ * 0.445,
+  };
+  const swEval = evaluateBuildPlacement(
+    s0.tiles,
+    freeLot.x,
+    freeLot.z,
+    'casa_popular',
+    s0.economy.treasury,
+    s0.developmentLevel,
+    false,
+    0,
+    { registry: cache.worldRegistry, citizens: [pedOnSidewalk], vehicles: [] },
+  );
+  assert.equal(swEval.valid, true, 'Pedestre na calçada adjacente não deve bloquear lote vazio');
+
+  // Vehicle inside lot blocks placement
+  const vehOnLot = {
+    ...s0.vehicles[0],
+    id: 'veh_block_lot',
+    role: 'commuter' as const,
+    x: freeLot.x,
+    z: freeLot.z,
+    yaw: 0,
+  };
+  const vehEval = evaluateBuildPlacement(
+    s0.tiles,
+    freeLot.x,
+    freeLot.z,
+    'casa_popular',
+    s0.economy.treasury,
+    s0.developmentLevel,
+    false,
+    0,
+    { registry: cache.worldRegistry, citizens: [], vehicles: [vehOnLot] },
+  );
+  assert.equal(vehEval.valid, false);
+  assert.equal(vehEval.blockedByAgent, 'vehicle');
+
+  // Store interactWithTile increments rejectedPlacements on invalid click (waterfront non-leisure)
+  const waterfrontLot = s0.tiles.find(
+    (t) => t.terrain === 'waterfront' && !t.building && t.road === 'none' && !t.conflict,
+  )!;
+  assert.ok(waterfrontLot, 'Deve existir lote de orla para testar rejeição');
+  const rejectedBefore = s0.simStats.rejectedPlacements ?? 0;
+  s0.setActiveTool('build', 'casa_popular');
+  s0.interactWithTile(waterfrontLot.x, waterfrontLot.z);
+  const afterReject = useGameStore.getState();
+  assert.equal(
+    afterReject.simStats.rejectedPlacements,
+    rejectedBefore + 1,
+    'Tentativa inválida de construção deve incrementar rejectedPlacements',
+  );
+  assert.equal(getTile(afterReject.tiles, waterfrontLot.x, waterfrontLot.z)?.building, null);
+});
+
+test('36. Realocação (move) valida destino, rejeita prefeitura e realinha entrada para a via adjacente', () => {
+  resetStore();
+  const s0 = useGameStore.getState();
+  const movableHouse = s0.tiles.find((t) => t.building?.type === 'casa_popular')!;
+  const prefeitura = s0.tiles.find((t) => t.building?.type === 'prefeitura')!;
+  const destLot = s0.tiles.find(
+    (t) =>
+      !t.building &&
+      t.road === 'none' &&
+      t.terrain !== 'waterfront' &&
+      !t.conflict &&
+      (t.x !== movableHouse.x || t.z !== movableHouse.z) &&
+      s0.tiles.some((nb) => nb.road !== 'none' && Math.abs(nb.x - t.x) + Math.abs(nb.z - t.z) === 1),
+  )!;
+  assert.ok(movableHouse && prefeitura && destLot);
+
+  const prefEval = validateMovePlacement(
+    s0.tiles,
+    prefeitura.x,
+    prefeitura.z,
+    destLot.x,
+    destLot.z,
+    s0.economy.treasury,
+    false,
+    0,
+  );
+  assert.equal(prefEval.valid, false);
+
+  const okEval = validateMovePlacement(
+    s0.tiles,
+    movableHouse.x,
+    movableHouse.z,
+    destLot.x,
+    destLot.z,
+    s0.economy.treasury,
+    false,
+    0,
+  );
+  assert.equal(okEval.valid, true);
+  assert.equal(okEval.hasRoadAccess, true);
+
+  s0.startMoveBuilding(movableHouse.x, movableHouse.z);
+  s0.interactWithTile(destLot.x, destLot.z);
+  const afterMove = useGameStore.getState();
+  const oldTile = getTile(afterMove.tiles, movableHouse.x, movableHouse.z)!;
+  const newTile = getTile(afterMove.tiles, destLot.x, destLot.z)!;
+  assert.equal(oldTile.building, null);
+  assert.equal(newTile.building?.type, 'casa_popular');
+  assert.equal(newTile.building?.connectedRoad, true);
+  assert.ok(newTile.building?.entranceTile, 'Edifício movido deve ter entranceTile recalculado');
+});
+
+test('37. Áudio espacial procedural responde à altitude da câmera, fontes próximas, dia/noite e pausa', () => {
+  const muted = computeSpatialAudioMix({
+    enabled: false,
+    volume: 0.6,
+    hourOfDay: 12,
+    dt: 0.016,
+    greenTiles: 4,
+    cameraHeight: 6,
+    nearbyVehicles: 5,
+    nearbyPedestrians: 10,
+    nearFountainOrWater: true,
+    isPaused: false,
+  });
+  assert.equal(muted.masterGain, 0);
+  assert.equal(muted.trafficGain, 0);
+  assert.equal(muted.waterGain, 0);
+
+  const streetDay = computeSpatialAudioMix({
+    enabled: true,
+    volume: 0.7,
+    hourOfDay: 11,
+    dt: 0.016,
+    greenTiles: 4,
+    cameraHeight: 5,
+    nearbyVehicles: 6,
+    nearbyPedestrians: 9,
+    nearFountainOrWater: true,
+    isPaused: false,
+  });
+  const aerialNight = computeSpatialAudioMix({
+    enabled: true,
+    volume: 0.7,
+    hourOfDay: 23,
+    dt: 0.016,
+    greenTiles: 4,
+    cameraHeight: 28,
+    nearbyVehicles: 6,
+    nearbyPedestrians: 9,
+    nearFountainOrWater: false,
+    isPaused: false,
+  });
+  const pausedStreet = computeSpatialAudioMix({
+    enabled: true,
+    volume: 0.7,
+    hourOfDay: 11,
+    dt: 0.016,
+    greenTiles: 4,
+    cameraHeight: 5,
+    nearbyVehicles: 6,
+    nearbyPedestrians: 9,
+    nearFountainOrWater: true,
+    isPaused: true,
+  });
+
+  assert.ok(streetDay.proximityFactor > aerialNight.proximityFactor);
+  assert.ok(streetDay.trafficGain > aerialNight.trafficGain);
+  assert.ok(streetDay.crowdGain > aerialNight.crowdGain);
+  assert.ok(streetDay.waterGain > 0);
+  assert.equal(aerialNight.waterGain, 0);
+  assert.ok(streetDay.birdIntervalSec < 10 && aerialNight.birdIntervalSec >= 999);
+  assert.ok(pausedStreet.trafficGain < streetDay.trafficGain);
+  assert.ok(pausedStreet.crowdGain < streetDay.crowdGain);
+});
+
+test('38. Pontos de aproximação (bancos/paradas) e corredores frontais de portas estão desobstruídos', () => {
+  const fresh = buildFreshCityState('Teste Alinhamento Mobiliário', 'Prefeito');
+  // Place restaurante too so its terrace furniture and door corridor are validated alongside padaria/parque/residences
+  const freeLot = fresh.tiles.find(
+    (t) =>
+      !t.building &&
+      t.road === 'none' &&
+      t.terrain !== 'waterfront' &&
+      !t.conflict &&
+      fresh.tiles.some((nb) => nb.road !== 'none' && Math.abs(nb.x - t.x) + Math.abs(nb.z - t.z) === 1),
+  )!;
+  assert.ok(freeLot);
+  freeLot.building = {
+    id: 'b_test_restaurante',
+    type: 'restaurante',
+    level: 1,
+    rotation: 0,
+    ownerType: 'private',
+    ownerName: 'Restaurante Aurora',
+    powered: true,
+    watered: true,
+    connectedRoad: true,
+    builtAtDay: 1,
+    condition: 100,
+    constructionStage: 'operational',
+    constructionProgress: 100,
+  };
+
+  const reg = buildUrbanWorldRegistry(fresh.tiles);
+  const pedR = WORLD_SCALE.pedestrianRadiusTile;
+
+  // Every seat and bus_wait approach point must be collision-free
+  const spots = reg.interactionSpots.filter((s) => s.kind === 'seat' || s.kind === 'bus_wait');
+  assert.ok(spots.length >= 4, 'Deve haver bancos e pontos de parada registrados');
+  for (const sp of spots) {
+    const hit = isCircleBlocked(reg, fresh.tiles, sp.approachX, sp.approachZ, pedR * 0.8, {
+      allowedBuildingId: sp.buildingId,
+      allowedSpotId: sp.id,
+    });
+    assert.equal(
+      hit.blocked,
+      false,
+      `Ponto de aproximação ${sp.id} obstruído por ${hit.objectId ?? hit.kind}: ${hit.reason ?? ''}`,
+    );
+  }
+
+  // Front door corridors for padaria, restaurante and residences must allow clear entry up to threshold
+  for (const tile of fresh.tiles) {
+    if (!tile.building) continue;
+    const dc = reg.doorCorridorsByBuildingId.get(tile.building.id);
+    if (!dc) continue;
+    const c = Math.cos(dc.rotationRad);
+    const s = Math.sin(dc.rotationRad);
+    const lx = dc.corridor.localCenterX;
+    const lz = dc.corridor.maxLocalZ - 0.08; // ~0.46 tiles (doorway threshold outside building)
+    const wx = dc.tileX + lx * c + lz * s;
+    const wz = dc.tileZ - lx * s + lz * c;
+    const doorHit = isCircleBlocked(reg, fresh.tiles, wx, wz, pedR * 0.75, {
+      allowedBuildingId: tile.building.id,
+    });
+    assert.equal(
+      doorHit.blocked,
+      false,
+      `Corredor frontal de ${tile.building.type} (${tile.building.id}) obstruído por ${doorHit.objectId}: ${doorHit.reason}`,
+    );
+  }
+});
+
+test('39. Integração contínua (120 frames): cidade viva mantém zero sobreposições físicas e HUD limpo', () => {
+  resetStore();
+  const s0 = useGameStore.getState();
+  assert.equal(s0.activeLeftTab, null);
+  if (s0.speed === 0) s0.setSpeed(1);
+
+  for (let frame = 0; frame < 120; frame++) {
+    useGameStore.getState().advanceSimulation(0.05);
+  }
+
+  const sEnd = useGameStore.getState();
+  assert.equal(sEnd.activeLeftTab, null);
+  assert.ok(sEnd.vehicles.length >= 4, `Esperado >= 4 veículos em circulação, obteve ${sEnd.vehicles.length}`);
+  assert.equal(
+    sEnd.simStats.vehicleOverlaps ?? 0,
+    0,
+    'Veículos em circulação contínua não devem ter sobreposições SAT OBB',
+  );
+  assert.equal(
+    sEnd.simStats.staticOverlaps ?? 0,
+    0,
+    'Objetos estáticos não devem ter sobreposições inválidas',
+  );
+  assert.equal(
+    sEnd.simStats.physicalOverlaps ?? 0,
+    0,
+    `Simulação de 120 frames deve terminar com zero sobreposições físicas reais (obteve ${sEnd.simStats.physicalOverlaps})`,
+  );
+});

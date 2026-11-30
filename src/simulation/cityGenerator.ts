@@ -14,6 +14,8 @@ import {
   TileData,
 } from '../types/game';
 import { computeBuildingAccess, computeFacingRoadRotation } from './navigation/obstacleSystem';
+import { buildUrbanWorldRegistry, isCircleBlocked } from './navigation/worldRegistry';
+import { WORLD_SCALE } from './worldScale';
 import { assignPersonality, assignScheduleProfile } from './agents/citizenSchedule';
 import { buildCitizenAppearance, recordCitizenLifeEvent } from './agents/citizenHistory';
 import { inferBuildingZone } from './urban/zoningEngine';
@@ -65,6 +67,16 @@ export function createCitizenAgent(
   const age = index % 11 === 0 ? 12 + (index % 5) : index % 14 === 0 ? 66 + (index % 10) : 19 + ((index * 11) % 44);
   const effectiveWorkId = age >= 18 && age < 64 ? workBuildingId : null;
   const effectiveWorkName = effectiveWorkId ? workBuildingName : null;
+  const salary = effectiveWorkId ? baseIncome + ((index * 137) % 900) : 0;
+  const pensionIncome = age >= 64 ? 1900 : 0;
+  const employmentStatus = effectiveWorkId
+    ? 'empregado'
+    : age >= 64
+      ? 'aposentado'
+      : age < 18
+        ? 'estudante'
+        : 'desempregado';
+  const initialBalance = 450 + ((index * 211) % 1800);
 
   const baseAgent: CitizenAgent = {
     id: `cit_${index}_${Date.now().toString(36)}`,
@@ -72,7 +84,22 @@ export function createCitizenAgent(
     age,
     profession: age <= 17 ? 'Estudante' : age >= 64 ? 'Aposentado(a)' : profession,
     education,
-    income: effectiveWorkId ? baseIncome + ((index * 137) % 900) : age >= 64 ? 1900 : 0,
+    income: salary,
+    salary,
+    pensionIncome,
+    benefitsReceived: 0,
+    employmentStatus,
+    unemploymentMonths: 0,
+    debt: 0,
+    arrears: 0,
+    purchasingPower: salary > 0 || pensionIncome > 0 ? 68 : 32,
+    consumptionCapacity: salary > 0 || pensionIncome > 0 ? 58 : 24,
+    patrimony: initialBalance,
+    vulnerabilityScore: 22,
+    vulnerabilityLevel: 'baixa',
+    foodSecurityScore: 78,
+    foodSecurityState: 'segura',
+    financialHistory: [],
     employedAtId: effectiveWorkId,
     employedAtName: effectiveWorkName,
     homeTileKey,
@@ -105,7 +132,7 @@ export function createCitizenAgent(
     shirtColor: SHIRT_COLORS[index % SHIRT_COLORS.length],
     birthDay: ((index * 7) % 30) + 1,
     birthYear: Math.max(1, 1 - age),
-    balance: 450 + ((index * 211) % 1800),
+    balance: initialBalance,
     monthlyExpenses: 850 + ((index * 97) % 900),
     jobSatisfaction: effectiveWorkId ? 74 : 45,
     personality: assignPersonality(index),
@@ -287,35 +314,70 @@ export function createInitialCitizens(tiles: TileData[]): CitizenAgent[] {
       t.building &&
       ['praca', 'parque', 'padaria', 'mercado', 'escola', 'prefeitura'].includes(t.building.type),
   );
+  const allBuildingAnchors = tiles.filter((t) => t.building && !BUILDING_CATALOG[t.building.type].isRoad);
+  const registry = buildUrbanWorldRegistry(tiles);
+  const pedR = WORLD_SCALE.pedestrianRadiusTile;
 
-  // Spawn 24 visible living-world NPCs distributed naturally across homes and neighborhood sidewalks
+  // Spawn 24 visible living-world NPCs distributed cleanly across homes and neighborhood sidewalks with zero overlaps
   const agents: CitizenAgent[] = [];
   for (let i = 0; i < 24; i++) {
     const home = homes[i % homes.length];
     const homeKey = `${home.x},${home.z}`;
     const hasJob = i < 19 && workplaces.length > 0;
     const work = hasJob ? workplaces[i % workplaces.length] : null;
-    // Spread initial positions cleanly between residential frontages and plaza/service sidewalks
     const anchor = i % 3 === 0 && communityAnchors.length > 0
       ? communityAnchors[i % communityAnchors.length]
       : home;
-    const access = computeBuildingAccess(tiles, anchor);
-    const roadDirX = access.adjacentRoadTile ? access.adjacentRoadTile.x - anchor.x : 0;
-    const roadDirZ = access.adjacentRoadTile ? access.adjacentRoadTile.z - anchor.z : 1;
-    // Tangent parallel to the sidewalk curb so jitter never pushes into fences or asphalt
-    const tanX = -roadDirZ;
-    const tanZ = roadDirX;
-    const tangentJitter = ((i % 5) - 2) * 0.055;
+
+    let spawnX = anchor.x;
+    let spawnZ = anchor.z;
+    let spawnYaw = (i % 4) * (Math.PI / 2);
+    let placed = false;
+
+    const anchorPool = [
+      anchor,
+      ...allBuildingAnchors.filter((a) => a !== anchor),
+    ];
+
+    for (let ai = 0; ai < anchorPool.length && !placed; ai++) {
+      const candAnchor = anchorPool[(ai + i) % anchorPool.length];
+      const access = computeBuildingAccess(tiles, candAnchor);
+      const roadDirX = access.adjacentRoadTile ? access.adjacentRoadTile.x - candAnchor.x : 0;
+      const roadDirZ = access.adjacentRoadTile ? access.adjacentRoadTile.z - candAnchor.z : 1;
+      const tanX = -roadDirZ || 1;
+      const tanZ = roadDirX;
+      const candidateOffsets = [0, 0.2, -0.2, 0.36, -0.36];
+      const basePoints = [access.sidewalkPoint, access.entrancePoint];
+
+      for (const basePt of basePoints) {
+        if (placed) break;
+        for (const off of candidateOffsets) {
+          const cx = basePt.x + tanX * off;
+          const cz = basePt.z + tanZ * off;
+          if (isCircleBlocked(registry, tiles, cx, cz, pedR * 1.15).blocked) continue;
+          const tooClose = agents.some((other) => Math.hypot(other.x - cx, other.z - cz) < pedR * 2.5);
+          if (tooClose) continue;
+          spawnX = cx;
+          spawnZ = cz;
+          spawnYaw = Math.atan2(tanX, tanZ);
+          placed = true;
+          break;
+        }
+      }
+    }
+
     const agent = createCitizenAgent(
       i,
       homeKey,
       work?.building?.id || null,
       work ? BUILDING_CATALOG[work.building!.type].name : null,
-      access.sidewalkPoint.x + tanX * tangentJitter,
-      access.sidewalkPoint.z + tanZ * tangentJitter,
+      spawnX,
+      spawnZ,
       home.building?.id || null,
     );
-    agent.yaw = Math.atan2(tanX || 1, tanZ || 0);
+    agent.yaw = spawnYaw;
+    agent.lastValidX = spawnX;
+    agent.lastValidZ = spawnZ;
     agents.push(agent);
   }
   return agents;

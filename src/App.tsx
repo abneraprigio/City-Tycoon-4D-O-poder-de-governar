@@ -28,7 +28,13 @@ function DiagnosticsHud() {
         Grafos: {simStats.pedestrianNodes} calç. / {simStats.roadNodes} viário / {simStats.cachedRoutes} cache
       </span>
       <span>
-        Colisões: {simStats.collisionHits ?? 0} ({simStats.worldObjects ?? 0} objs)
+        Sobreposições: {simStats.physicalOverlaps ?? 0} (V:{simStats.vehicleOverlaps ?? 0} P:
+        {simStats.pedestrianOverlaps ?? 0} E:{simStats.staticOverlaps ?? 0})
+      </span>
+      <span>Cruz. res: {simStats.reservedIntersections ?? 0}</span>
+      <span>Rejeições: {simStats.rejectedPlacements ?? 0}</span>
+      <span>
+        Bloqueios evitados: {simStats.collisionHits ?? 0} ({simStats.worldObjects ?? 0} objs)
       </span>
     </div>
   );
