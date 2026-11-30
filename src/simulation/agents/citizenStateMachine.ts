@@ -717,13 +717,21 @@ export function stepCitizenBehaviorAndMotion(
           { x: curAccess.sidewalkPoint.x + tanX * 0.1, z: curAccess.sidewalkPoint.z + tanZ * 0.1 },
           { x: curAccess.sidewalkPoint.x - tanX * 0.1, z: curAccess.sidewalkPoint.z - tanZ * 0.1 },
         ];
+        const minExitPedSep = PEDESTRIAN_RADIUS * 1.45;
         const exitPt = exitCandidates.find(
           (pt) =>
             Math.hypot(pt.x - currentBuilding.x, pt.z - currentBuilding.z) <= 0.92 &&
             !isCircleBlocked(registry, tiles, pt.x, pt.z, PEDESTRIAN_RADIUS * 0.8, {
               allowedBuildingId: currentBuilding.building?.id,
               vehicles,
-            }).blocked,
+            }).blocked &&
+            !allCitizens.some(
+              (o) =>
+                o.id !== c.id &&
+                !o.insideBuildingId &&
+                !o.benchPhase &&
+                Math.hypot(pt.x - o.x, pt.z - o.z) < minExitPedSep,
+            ),
         );
         if (!exitPt) {
           c.x = currentBuilding.x;
@@ -995,7 +1003,23 @@ export function stepCitizenBehaviorAndMotion(
       const candX = Math.min(GRID_SIZE - 0.55, Math.max(0.55, c.x + steerX * step));
       const candZ = Math.min(GRID_SIZE - 0.55, Math.max(0.55, c.z + steerZ * step));
 
-      // Continuous swept-segment capsule check: NEVER allow entering solid obstacles or non-door walls
+      const minPedSep = PEDESTRIAN_RADIUS * 1.45;
+      const wouldOverlapPedestrian = (nx: number, nz: number): boolean => {
+        for (let oi = 0; oi < allCitizens.length; oi++) {
+          const o = allCitizens[oi];
+          if (o.id === c.id || o.insideBuildingId || o.benchPhase) continue;
+          const nextD = Math.hypot(nx - o.x, nz - o.z);
+          if (nextD < minPedSep) {
+            const curD = Math.hypot(c.x - o.x, c.z - o.z);
+            if (curD >= minPedSep || nextD <= curD + 1e-4) {
+              return true;
+            }
+          }
+        }
+        return false;
+      };
+
+      // Continuous swept-segment capsule check: NEVER allow entering solid obstacles, non-door walls, or another pedestrian
       const swept = sweepSegmentCapsule(
         registry,
         tiles,
@@ -1006,12 +1030,13 @@ export function stepCitizenBehaviorAndMotion(
         PEDESTRIAN_RADIUS,
         collisionOpts,
       );
+      const pedBlocked = !swept.hit && wouldOverlapPedestrian(candX, candZ);
 
       let finalX = candX;
       let finalZ = candZ;
       let moved = true;
 
-      if (swept.hit) {
+      if (swept.hit || pedBlocked) {
         const tryAngles = [0.55, -0.55, 1.05, -1.05];
         let foundSlide = false;
         const baseAngle = Math.atan2(dirZ, dirX);
@@ -1030,7 +1055,7 @@ export function stepCitizenBehaviorAndMotion(
             PEDESTRIAN_RADIUS,
             collisionOpts,
           );
-          if (!altSwept.hit) {
+          if (!altSwept.hit && !wouldOverlapPedestrian(altX, altZ)) {
             finalX = altX;
             finalZ = altZ;
             foundSlide = true;
@@ -1047,14 +1072,16 @@ export function stepCitizenBehaviorAndMotion(
           c.animState = 'Wait';
           c.blockedTicks = (c.blockedTicks ?? 0) + 1;
           c.lastCollisionAt = Date.now();
-          c.blockedReason = swept.reason ?? 'Obstáculo à frente';
-          recordCollisionEvent(
-            registry,
-            swept.safeX,
-            swept.safeZ,
-            swept.hitObjectId ?? 'obstacle',
-            c.blockedReason,
-          );
+          c.blockedReason = pedBlocked ? 'Passagem ocupada por pedestre' : (swept.reason ?? 'Obstáculo à frente');
+          if (!pedBlocked) {
+            recordCollisionEvent(
+              registry,
+              swept.safeX,
+              swept.safeZ,
+              swept.hitObjectId ?? 'obstacle',
+              c.blockedReason,
+            );
+          }
 
           if ((c.blockedTicks ?? 0) >= 4) {
             c.path = [];

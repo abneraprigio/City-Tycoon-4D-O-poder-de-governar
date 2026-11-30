@@ -1,10 +1,11 @@
 import * as THREE from 'three';
-import { BuildingLifecycleStage, BuildingTypeId } from '../types/game';
+import { BuildingConservationState, BuildingLifecycleStage, BuildingTypeId } from '../types/game';
 import { ProceduralTextureSet } from './proceduralTextures';
 
 export interface BuildingVisualContext {
   seed?: number;
   condition?: number; // 0..100
+  conservationState?: BuildingConservationState;
   pollution?: number; // 0..100
   powered?: boolean;
   watered?: boolean;
@@ -625,16 +626,21 @@ export function buildProceduralBuildingMesh(
   const g = new THREE.Group();
   const seed = Math.abs(Math.round(ctx?.seed ?? 17));
   const cond = ctx?.condition ?? 90;
+  const conservationState = ctx?.conservationState;
   const pollution = ctx?.pollution ?? 5;
   const operational = (ctx?.powered ?? true) && (ctx?.watered ?? true);
-  const degraded = cond < 48 || pollution > 36;
+  const isPrecarious = cond < 35 || conservationState === 'precario' || conservationState === 'abandonado';
+  const isAbandoned = cond < 15 || conservationState === 'abandonado' || ctx?.constructionStage === 'abandoned';
+  const degraded = cond < 48 || pollution > 36 || conservationState === 'desgastado' || isPrecarious;
   const lvlBonus = (level - 1) * 0.34;
 
-  const wallMat = degraded
-    ? mats.weatheredConcreteMat
-    : mats.stuccoWarmMats[seed % mats.stuccoWarmMats.length];
+  const wallMat = isAbandoned
+    ? mats.darkConcreteMat
+    : degraded
+      ? mats.weatheredConcreteMat
+      : mats.stuccoWarmMats[seed % mats.stuccoWarmMats.length];
   const roofMat = seed % 3 === 0 ? mats.slateRoofMat : mats.terracottaRoofMat;
-  const winMat = operational ? mats.facadeWindowMat : mats.facadeUnlitMat;
+  const winMat = operational && !isAbandoned ? mats.facadeWindowMat : mats.facadeUnlitMat;
   const lawnMat = degraded ? mats.weatheredConcreteMat : mats.parkGrassMat;
 
   addContactShadow(g, mats.shadowPlaneMat, 1.9);
@@ -1105,9 +1111,107 @@ export function buildProceduralBuildingMesh(
       break;
     }
 
+    case 'centro_assistencia': {
+      addPart(g, _box1, mats.darkConcreteMat, 0, 0.04, 0, 1.82, 0.08, 1.76);
+      addPart(g, _box1, lawnMat, 0, 0.085, 0.56, 1.66, 0.03, 0.48);
+      addPart(g, _bevelBox1, wallMat, 0, 0.42 + lvlBonus * 0.2, -0.1, 1.38, 0.68 + lvlBonus * 0.3, 0.98);
+      addPart(g, _box1, mats.terracottaRoofMat, 0, 0.82 + lvlBonus * 0.35, -0.1, 1.48, 0.14, 1.08);
+      addPart(g, _box1, mats.woodMat, 0, 0.48, 0.46, 0.62, 0.05, 0.24);
+      addPart(g, _cyl1, mats.woodMat, -0.26, 0.26, 0.54, 0.035, 0.4, 0.035);
+      addPart(g, _cyl1, mats.woodMat, 0.26, 0.26, 0.54, 0.035, 0.4, 0.035);
+      addPart(g, _box1, mats.blueAccentMat, 0, 0.72 + lvlBonus * 0.2, 0.4, 0.86, 0.11, 0.04);
+      addWindowWithTrim(g, mats, winMat, -0.44, 0.42, 0.4, 0.24, 0.24);
+      addWindowWithTrim(g, mats, winMat, 0.44, 0.42, 0.4, 0.24, 0.24);
+      addParkBench(g, mats, -0.52, 0.09, 0.62, 0);
+      addHedgeAndFlowerbed(g, mats, 0.5, 0.09, 0.64, 0.44, 0.12);
+      break;
+    }
+
+    case 'abrigo_municipal': {
+      addPart(g, _box1, mats.darkConcreteMat, 0, 0.04, 0, 1.88, 0.08, 1.84);
+      addPart(g, _box1, lawnMat, 0, 0.085, 0.36, 1.72, 0.03, 0.88);
+      // Left and right dormitory wings + central community reception
+      addPart(g, _bevelBox1, wallMat, -0.48, 0.4 + lvlBonus * 0.2, -0.14, 0.58, 0.64 + lvlBonus * 0.3, 1.12);
+      addPart(g, _bevelBox1, wallMat, 0.48, 0.4 + lvlBonus * 0.2, -0.14, 0.58, 0.64 + lvlBonus * 0.3, 1.12);
+      addPart(g, _bevelBox1, wallMat, 0, 0.36 + lvlBonus * 0.15, -0.34, 0.56, 0.56 + lvlBonus * 0.25, 0.64);
+      addPart(g, _box1, mats.terracottaRoofMat, -0.48, 0.78 + lvlBonus * 0.35, -0.14, 0.66, 0.12, 1.2);
+      addPart(g, _box1, mats.terracottaRoofMat, 0.48, 0.78 + lvlBonus * 0.35, -0.14, 0.66, 0.12, 1.2);
+      addPart(g, _box1, mats.terracottaRoofMat, 0, 0.7 + lvlBonus * 0.25, -0.34, 0.64, 0.11, 0.72);
+      addPart(g, _box1, mats.emeraldAccentMat, 0, 0.56, -0.01, 0.44, 0.1, 0.04);
+      addWindowWithTrim(g, mats, winMat, -0.48, 0.42, 0.43, 0.26, 0.22);
+      addWindowWithTrim(g, mats, winMat, 0.48, 0.42, 0.43, 0.26, 0.22);
+      addPart(g, _box1, mats.glassMat, 0, 0.28, -0.01, 0.28, 0.36, 0.05);
+      addParkBench(g, mats, -0.28, 0.09, 0.56, 0.2);
+      addParkBench(g, mats, 0.28, 0.09, 0.56, -0.2);
+      break;
+    }
+
+    case 'restaurante_popular': {
+      addPart(g, _box1, mats.darkConcreteMat, 0, 0.04, 0, 1.84, 0.08, 1.76);
+      addPart(g, _box1, mats.concreteMat, 0, 0.09, 0.56, 1.66, 0.03, 0.52);
+      addPart(g, _bevelBox1, mats.brickMat, 0, 0.42 + lvlBonus * 0.2, -0.12, 1.46, 0.68 + lvlBonus * 0.3, 0.96);
+      addPart(g, _box1, mats.slateRoofMat, 0, 0.8 + lvlBonus * 0.35, -0.12, 1.56, 0.1, 1.06);
+      addPart(g, _box1, mats.metalSteelMat, -0.38, 0.94 + lvlBonus * 0.35, -0.3, 0.34, 0.18, 0.28);
+      addPart(g, _box1, mats.amberAccentMat, 0, 0.52, 0.44, 1.24, 0.06, 0.26, 0.14);
+      addPart(g, _box1, winMat, 0, 0.32, 0.37, 1.12, 0.34, 0.05);
+      addPart(g, _box1, mats.emeraldAccentMat, 0, 0.68 + lvlBonus * 0.2, 0.37, 0.96, 0.1, 0.04);
+      addPart(g, _cyl1, mats.woodMat, -0.46, 0.16, 0.58, 0.16, 0.03, 0.16);
+      addPart(g, _cyl1, mats.woodMat, 0.46, 0.16, 0.58, 0.16, 0.03, 0.16);
+      break;
+    }
+
+    case 'centro_qualificacao': {
+      addPart(g, _box1, mats.darkConcreteMat, 0, 0.04, 0, 1.86, 0.08, 1.78);
+      addPart(g, _bevelBox1, wallMat, 0, 0.46 + lvlBonus * 0.25, -0.08, 1.48, 0.76 + lvlBonus * 0.4, 1.04);
+      // Sawtooth vocational workshop skylights
+      for (const sx of [-0.4, 0, 0.4]) {
+        addPart(g, _box1, mats.slateRoofMat, sx, 0.92 + lvlBonus * 0.4, -0.08, 0.34, 0.14, 1.08);
+        addPart(g, _box1, mats.glassMat, sx + 0.15, 0.94 + lvlBonus * 0.4, -0.08, 0.05, 0.12, 0.96);
+      }
+      addPart(g, _box1, mats.blueAccentMat, 0, 0.76 + lvlBonus * 0.35, 0.46, 1.18, 0.1, 0.05);
+      addPart(g, _box1, winMat, -0.38, 0.46, 0.45, 0.42, 0.36, 0.05);
+      addPart(g, _box1, winMat, 0.38, 0.46, 0.45, 0.42, 0.36, 0.05);
+      addPart(g, _box1, mats.glassMat, 0, 0.3, 0.46, 0.24, 0.42, 0.05);
+      addStylizedTree(g, mats, -0.68, 0.08, 0.62, 0.75);
+      addStylizedTree(g, mats, 0.68, 0.08, 0.62, 0.75);
+      break;
+    }
+
+    case 'conjunto_habitacional': {
+      const hBlock = 1.08 + lvlBonus * 0.65;
+      addPart(g, _box1, mats.darkConcreteMat, 0, 0.04, 0, 1.9, 0.08, 1.88);
+      addPart(g, _box1, lawnMat, 0, 0.085, 0, 1.78, 0.03, 1.76);
+      // Two warm Brazilian contemporary residential blocks framing a shared green courtyard
+      addPart(g, _bevelBox1, wallMat, -0.44, 0.08 + hBlock * 0.5, -0.1, 0.64, hBlock, 1.18);
+      addPart(g, _bevelBox1, wallMat, 0.44, 0.08 + hBlock * 0.5, -0.1, 0.64, hBlock, 1.18);
+      addPart(g, _box1, mats.terracottaRoofMat, -0.44, 0.12 + hBlock, -0.1, 0.7, 0.1, 1.24);
+      addPart(g, _box1, mats.terracottaRoofMat, 0.44, 0.12 + hBlock, -0.1, 0.7, 0.1, 1.24);
+      addPart(g, _box1, mats.concreteMat, 0, 0.26, -0.32, 0.34, 0.36, 0.44);
+      const floors = level + 2;
+      for (let f = 0; f < floors; f++) {
+        const fy = 0.28 + f * ((hBlock - 0.26) / floors);
+        addPart(g, _box1, winMat, -0.44, fy, 0.5, 0.42, 0.15, 0.04);
+        addPart(g, _box1, winMat, 0.44, fy, 0.5, 0.42, 0.15, 0.04);
+        addPart(g, _box1, mats.amberAccentMat, -0.44, fy - 0.08, 0.53, 0.46, 0.035, 0.06);
+        addPart(g, _box1, mats.amberAccentMat, 0.44, fy - 0.08, 0.53, 0.46, 0.035, 0.06);
+      }
+      addParkBench(g, mats, 0, 0.09, 0.36, 0);
+      addStylizedTree(g, mats, 0, 0.09, 0.68, 0.72);
+      break;
+    }
+
     default: {
       addPart(g, _box1, mats.concreteMat, 0, 0.35, 0, 1.2, 0.7, 1.2);
       break;
+    }
+  }
+
+  if (isPrecarious) {
+    // Visual deterioration cues (boarded / weathered trim using shared materials so zero GPU leaks)
+    addPart(g, _box1, mats.woodMat, -0.22, 0.28, 0.52, 0.32, 0.04, 0.04, 0.24);
+    addPart(g, _box1, mats.woodMat, 0.22, 0.34, 0.52, 0.3, 0.04, 0.04, -0.2);
+    if (isAbandoned) {
+      addPart(g, _box1, mats.darkConcreteMat, 0, 0.14, 0.64, 0.74, 0.08, 0.05);
     }
   }
 

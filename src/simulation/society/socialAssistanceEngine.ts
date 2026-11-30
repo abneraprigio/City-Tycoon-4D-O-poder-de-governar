@@ -64,13 +64,29 @@ export function allocateMonthlySocialAssistance(params: {
   const effectiveSampleCap = Math.max(0, Math.round(assistanceCap / popScale));
 
   const hasHousingPolicy = politics.activePolicies.includes('bill_housing_sub');
+  const operationalCrasCount = tiles.filter(
+    (t) =>
+      t.building?.type === 'centro_assistencia' &&
+      (!t.building.constructionStage || t.building.constructionStage === 'operational') &&
+      (t.building.condition ?? 100) >= 15 &&
+      t.building.connectedRoad &&
+      t.building.powered &&
+      t.building.watered,
+  ).length;
+  const vocationalCenters = tiles.filter(
+    (t) =>
+      (t.building?.type === 'centro_qualificacao' ||
+        t.building?.type === 'centro_profissionalizante') &&
+      (!t.building.constructionStage || t.building.constructionStage === 'operational') &&
+      (t.building.condition ?? 100) >= 15 &&
+      t.building.connectedRoad &&
+      t.building.powered &&
+      t.building.watered,
+  );
   const hasVocationalCenter =
-    politics.activePolicies.includes('bill_school_full') ||
-    tiles.some(
-      (t) =>
-        t.building?.type === 'centro_profissionalizante' &&
-        (!t.building.constructionStage || t.building.constructionStage === 'operational'),
-    );
+    politics.activePolicies.includes('bill_school_full') || vocationalCenters.length > 0;
+  const crasEfficiencyBoost = 1 + Math.min(0.35, operationalCrasCount * 0.14);
+  const crasSampleReachBonus = Math.round(effectiveSampleCap * Math.min(0.25, operationalCrasCount * 0.12));
 
   interface Candidate {
     hh: Household;
@@ -132,6 +148,7 @@ export function allocateMonthlySocialAssistance(params: {
       (100 - foodSecurity) * 1.15 +
       dependents * 8 +
       (isUnhoused ? 20 : 0) +
+      (operationalCrasCount > 0 ? 6 : 0) +
       Math.max(0, (SOCIAL_CONFIG.povertyPerCapita - perCapitaIncome) / 40);
 
     if (!eligible) {
@@ -170,7 +187,10 @@ export function allocateMonthlySocialAssistance(params: {
   // Transparent priority ordering: highest vulnerability & unmet basic needs first
   candidates.sort((a, b) => b.priorityScore - a.priorityScore);
 
-  let remainingSampleBudget = effectiveSampleCap;
+  let remainingSampleBudget = Math.min(
+    Math.round(effectiveSampleCap * crasEfficiencyBoost),
+    effectiveSampleCap + crasSampleReachBonus,
+  );
   let foodAidSampleSpend = 0;
   let cashTransferSampleSpend = 0;
   let emergencySampleSpend = 0;
@@ -211,7 +231,6 @@ export function allocateMonthlySocialAssistance(params: {
       desiredHousing = SOCIAL_CONFIG.housingSupportMaxSubsidy;
     }
 
-    // Scale desired transfer slightly when city budgetSocial slider is below 0.8 (austerity) or above 1.2 (expansion)
     const policyIntensity = Math.max(0.65, Math.min(1.25, economy.budgetSocial));
     desiredFood = Math.round(desiredFood * policyIntensity);
     desiredCash = Math.round(desiredCash * policyIntensity);
@@ -306,6 +325,10 @@ export function allocateMonthlySocialAssistance(params: {
   const averageBenefitPerHousehold =
     beneficiaryHouseholds > 0 ? Math.round(totalSampleSpent / beneficiaryHouseholds) : 0;
 
+  const enrolledQualificationCount = Array.from(citizensById.values()).filter(
+    (c) => Boolean(c.enrolledQualificationId) || (c.qualificationTier ?? 0) > 0,
+  ).length;
+
   const programs: SocialProgramStatus[] = [
     {
       id: 'auxilio_alimentar',
@@ -342,19 +365,22 @@ export function allocateMonthlySocialAssistance(params: {
       beneficiaries: Math.round(housingSupportHouseholds * popScale),
       spent: Math.round(housingSampleSpend * popScale),
       description: hasHousingPolicy
-        ? 'Subsídio de aluguel e apoio para famílias sem moradia.'
+        ? 'Subsídio de aluguel e proteção habitacional para famílias vulneráveis.'
         : 'Requer aprovação do Projeto de Subsídio Habitacional na Câmara.',
     },
     {
       id: 'qualificacao_profissional',
       name: 'Qualificação Profissional',
       active: hasVocationalCenter,
-      operational: false,
-      beneficiaries: 0,
+      operational: vocationalCenters.length > 0,
+      beneficiaries: Math.round(enrolledQualificationCount * popScale),
       spent: 0,
-      description: hasVocationalCenter
-        ? 'Estrutura de ensino pronta; integração completa prevista na próxima fase.'
-        : 'Construa Centro Profissionalizante ou aprove Escola em Tempo Integral.',
+      description:
+        vocationalCenters.length > 0
+          ? 'Cursos técnicos ativos ampliando escolaridade, empregabilidade e salários.'
+          : hasVocationalCenter
+            ? 'Estrutura escolar em tempo integral; construa Centro de Qualificação para cursos técnicos.'
+            : 'Construa Centro de Qualificação Profissional para capacitar trabalhadores.',
     },
   ];
 

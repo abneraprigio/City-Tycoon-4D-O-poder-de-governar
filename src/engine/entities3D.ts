@@ -15,6 +15,7 @@ import {
 } from './terrainAndRoads';
 import { getSignalAspectForDirection } from '../simulation/traffic/trafficSignals';
 import { WORLD_SCALE, getCitizenHeightWorld, metersToTile } from '../simulation/worldScale';
+import { getVehicleRenderKind } from '../simulation/navigation/spatialSafety';
 import {
   CityAssetManager,
   LOCAL_ASSET_MANIFEST,
@@ -26,6 +27,8 @@ export type VehicleKind =
   | 'hatch'
   | 'sedan'
   | 'suv'
+  | 'pickup'
+  | 'van'
   | 'moto'
   | 'bus'
   | 'truck'
@@ -104,6 +107,30 @@ const VEHICLE_SPECS: Record<VehicleKind, VehicleDimensions> = {
     wheelR: 0.066,
     wheelW: 0.044,
     axleSpread: VS.suv.length * 0.3,
+  },
+  pickup: {
+    bodyW: VS.pickup.width,
+    bodyH: VS.pickup.height * 0.44,
+    bodyL: VS.pickup.length,
+    cabW: VS.pickup.width * 0.86,
+    cabH: VS.pickup.height * 0.34,
+    cabL: VS.pickup.length * 0.38,
+    cabZOffset: VS.pickup.length * 0.14,
+    wheelR: 0.068,
+    wheelW: 0.044,
+    axleSpread: VS.pickup.length * 0.31,
+  },
+  van: {
+    bodyW: VS.van.width,
+    bodyH: VS.van.height * 0.52,
+    bodyL: VS.van.length,
+    cabW: VS.van.width * 0.9,
+    cabH: VS.van.height * 0.28,
+    cabL: VS.van.length * 0.66,
+    cabZOffset: -VS.van.length * 0.04,
+    wheelR: 0.064,
+    wheelW: 0.044,
+    axleSpread: VS.van.length * 0.3,
   },
   moto: {
     bodyW: VS.moto.width,
@@ -444,17 +471,8 @@ function buildHumanoidAnimationClips(): Record<CitizenAnimState, THREE.Animation
   };
 }
 
-function mapRoleToVehicleKind(sim: RoadVehicleSim, seed: number): VehicleKind {
-  if (sim.role === 'bus') return 'bus';
-  if (sim.role === 'cargo') return 'truck';
-  if (sim.role === 'ambulance') return 'ambulance';
-  if (sim.role === 'fire') return 'fire';
-  if (sim.role === 'police') return 'police';
-  const r = seed % 5;
-  if (r === 0) return 'suv';
-  if (r === 1) return 'hatch';
-  if (r === 2) return 'moto';
-  return 'sedan';
+function mapRoleToVehicleKind(sim: RoadVehicleSim): VehicleKind {
+  return getVehicleRenderKind(sim);
 }
 
 export function createTrafficAndCitizenSystem(
@@ -980,8 +998,7 @@ export function createTrafficAndCitizenSystem(
     for (let i = 0; i < vCount; i++) {
       const sv = simVehicles[i];
       if (!Number.isFinite(sv.x) || !Number.isFinite(sv.z)) continue;
-      const seed = hashStr(sv.id);
-      const kind = mapRoleToVehicleKind(sv, seed);
+      const kind = mapRoleToVehicleKind(sv);
       const spec = VEHICLE_SPECS[kind];
 
       const interpTx = sv.prevX !== undefined ? THREE.MathUtils.lerp(sv.prevX, sv.x, safeAlpha) : sv.x;

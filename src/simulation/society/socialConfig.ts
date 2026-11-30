@@ -1,13 +1,15 @@
 import type {
+  BuildingConservationState,
   BuildingTypeId,
   CitizenAgent,
+  DebtBreakdown,
   HousingOccupancyMode,
   SocioeconomicClass,
   TileData,
 } from '../../types/game';
 
 /**
- * Centralized parameters for Sprint 01 Socioeconomic Simulation Engine.
+ * Centralized parameters for Sprint 01 & 02 Socioeconomic Simulation Engine.
  * Keeping all costs, caps, thresholds, and multipliers here prevents
  * arbitrary magic numbers across simulation modules.
  */
@@ -38,6 +40,9 @@ export const SOCIAL_CONFIG = {
     cedida: 0.1, // shared utilities/upkeep only
     financiada: 0.72, // mortgage installment
     alugada: 1.0, // full market rent
+    habitacao_social: 0.35, // social rent capped by household income
+    moradia_temporaria: 0.25, // transitional housing
+    abrigo: 0.0, // public shelter (free)
     sem_moradia: 0.0,
   } satisfies Record<HousingOccupancyMode, number>,
 
@@ -46,7 +51,10 @@ export const SOCIAL_CONFIG = {
     casa_media: 1050,
     condominio: 1380,
     predio_residencial: 1620,
+    conjunto_habitacional: 420,
   } as Partial<Record<BuildingTypeId, number>>,
+
+  socialHousingMaxIncomeShare: 0.15,
 
   // Social Assistance Municipal Budget Integration
   assistanceBudgetCapShare: 0.35, // Max 35% of municipal socialPrograms budget goes to direct transfers
@@ -58,9 +66,20 @@ export const SOCIAL_CONFIG = {
   emergencyAidAmount: 480,
   housingSupportMaxSubsidy: 350,
 
+  // Sprint 02 Social Services Capacities & Parameters
+  crasHouseholdsPerUnit: 8,
+  shelterCapacityPerUnit: 10,
+  popularRestaurantMealsPerUnit: 12,
+  popularRestaurantSubsidyPerMeal: 8.5,
+  qualificationCapacityPerUnit: 6,
+  qualificationMonthsRequired: 2,
+  qualificationWageBoostTier1: 0.22,
+  qualificationWageBoostTier2: 0.42,
+
   // Income & Poverty Thresholds (per capita R$/month)
   extremePovertyPerCapita: 420,
   povertyPerCapita: 780,
+  vulnerablePerCapita: 1150,
   classPerCapitaThresholds: {
     altaVulnerabilidadeMax: 480,
     baixaRendaMax: 1250,
@@ -68,15 +87,62 @@ export const SOCIAL_CONFIG = {
     classeMediaMax: 4800,
   },
 
-  // Debt & Arrears Rules
+  // Debt, Arrears & Housing Crisis Rules
   monthlyDebtInterestRate: 0.02, // 2% monthly formal debt interest
   arrearsToFormalDebtRatio: 0.25, // fraction of prolonged arrears rolled into formal debt
   debtServiceMaxShareOfSurplus: 0.35,
+  arrearsGraceMonths: 2,
+  arrearsEvictionRiskMonths: 3,
+  arrearsLossMonths: 4,
+  renegotiationMonths: 8,
+  renegotiationMaxIncomeShare: 0.18,
   smallSampleAgentThreshold: 30,
+
+  // Building conservation thresholds
+  conservationThresholds: {
+    excelente: 85,
+    conservado: 60,
+    desgastado: 35,
+    precario: 15,
+  },
 
   // Anti-spam cooldown (in months) for recurring socioeconomic news topics
   newsTopicCooldownMonths: 3,
 } as const;
+
+export function createEmptyDebtBreakdown(): DebtBreakdown {
+  return {
+    rent: 0,
+    mortgage: 0,
+    energy: 0,
+    water: 0,
+    credit: 0,
+    other: 0,
+  };
+}
+
+export function sumDebtBreakdown(breakdown?: Partial<DebtBreakdown> | null): number {
+  if (!breakdown) return 0;
+  return Math.max(
+    0,
+    Math.round(
+      (breakdown.rent ?? 0) +
+        (breakdown.mortgage ?? 0) +
+        (breakdown.energy ?? 0) +
+        (breakdown.water ?? 0) +
+        (breakdown.credit ?? 0) +
+        (breakdown.other ?? 0),
+    ),
+  );
+}
+
+export function getBuildingConservationState(condition: number): BuildingConservationState {
+  if (condition >= SOCIAL_CONFIG.conservationThresholds.excelente) return 'excelente';
+  if (condition >= SOCIAL_CONFIG.conservationThresholds.conservado) return 'conservado';
+  if (condition >= SOCIAL_CONFIG.conservationThresholds.desgastado) return 'desgastado';
+  if (condition >= SOCIAL_CONFIG.conservationThresholds.precario) return 'precario';
+  return 'abandonado';
+}
 
 export function inferCitizenEmploymentStatus(c: CitizenAgent): NonNullable<CitizenAgent['employmentStatus']> {
   if (c.employedAtId) return 'empregado';
@@ -100,7 +166,7 @@ export function computeHouseholdHousingCost(params: {
   householdIncome: number;
 }): number {
   const { tile, occupancyMode, housingDeficit, memberCount, hasHousingSubsidyPolicy, householdIncome } = params;
-  if (occupancyMode === 'sem_moradia' || !tile?.building) return 0;
+  if (occupancyMode === 'sem_moradia' || occupancyMode === 'abrigo' || !tile?.building) return 0;
 
   const baseTypeRent = SOCIAL_CONFIG.housingBaseByType[tile.building.type] ?? 850;
   const landFactor = Math.max(0.75, Math.min(1.85, tile.landValue / 36000));
@@ -123,9 +189,12 @@ export function computeHouseholdHousingCost(params: {
   const modeFactor = SOCIAL_CONFIG.housingOccupancyFactor[occupancyMode] ?? 1.0;
   let cost = Math.round(marketValue * modeFactor);
 
-  if (
+  if (occupancyMode === 'habitacao_social' || tile.building.type === 'conjunto_habitacional') {
+    const incomeCap = Math.round(Math.max(0, householdIncome) * SOCIAL_CONFIG.socialHousingMaxIncomeShare);
+    cost = householdIncome <= 0 ? 0 : Math.min(cost, Math.max(90, incomeCap));
+  } else if (
     hasHousingSubsidyPolicy &&
-    (occupancyMode === 'alugada' || occupancyMode === 'financiada') &&
+    (occupancyMode === 'alugada' || occupancyMode === 'financiada' || occupancyMode === 'moradia_temporaria') &&
     householdIncome <= 3600
   ) {
     cost = Math.max(120, Math.round(cost * 0.78));

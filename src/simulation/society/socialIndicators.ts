@@ -1,13 +1,17 @@
 import {
   CitizenAgent,
   CitySocialIndicators,
+  CommercialDemandSummary,
   Household,
+  MigrationSummary,
   SocialAssistanceSummary,
   SocialMonthlySnapshot,
+  SocialServicesMonthlySummary,
   SocialSystemHooks,
   SocioeconomicClass,
+  TileData,
 } from '../../types/game';
-import { SOCIAL_CONFIG } from './socialConfig';
+import { getBuildingConservationState, SOCIAL_CONFIG } from './socialConfig';
 
 const MONTH_ABBR = ['Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun', 'Jul', 'Ago', 'Set', 'Out', 'Nov', 'Dez'];
 
@@ -20,6 +24,50 @@ function computeMedian(values: number[]): number {
 }
 
 /**
+ * Computes commercial demand derived from actual household food, essential,
+ * and non-essential consumption & purchasing power.
+ */
+export function computeCommercialDemandSummary(
+  households: Household[],
+  citizens: CitizenAgent[],
+  population: number,
+): CommercialDemandSummary {
+  const samplePeople = Math.max(
+    1,
+    households.reduce((acc, h) => acc + Math.max(1, h.memberIds.length), 0),
+  );
+  const popScale = Math.max(1, population / samplePeople);
+
+  let foodConsumption = 0;
+  let essentialConsumption = 0;
+  let nonEssentialConsumption = 0;
+
+  for (const hh of households) {
+    foodConsumption += hh.foodOwnSpend ?? hh.foodAcquired ?? hh.foodExpense ?? 0;
+    essentialConsumption += hh.essentialExpenses ?? 0;
+    nonEssentialConsumption += hh.nonEssentialExpenses ?? 0;
+  }
+
+  const purchasingPowerAvg =
+    citizens.length > 0
+      ? Math.round(citizens.reduce((a, c) => a + (c.purchasingPower ?? 55), 0) / citizens.length)
+      : 55;
+
+  const demandRealizationFactor = Number(
+    Math.max(0.55, Math.min(1.25, 0.58 + (purchasingPowerAvg / 100) * 0.62)).toFixed(2),
+  );
+
+  return {
+    foodConsumption: Math.round(foodConsumption * popScale),
+    essentialConsumption: Math.round(essentialConsumption * popScale),
+    nonEssentialConsumption: Math.round(nonEssentialConsumption * popScale),
+    totalHouseholdDemand: Math.round((essentialConsumption + nonEssentialConsumption) * popScale),
+    purchasingPowerAvg,
+    demandRealizationFactor,
+  };
+}
+
+/**
  * Computes city-wide socioeconomic indicators extrapolated from simulated agents/households
  * while transparently flagging small sample sizes (<30 agents).
  */
@@ -29,8 +77,20 @@ export function computeCitySocialIndicators(params: {
   population: number;
   macroUnemploymentRate: number;
   assistanceSummary: SocialAssistanceSummary;
+  tiles?: TileData[];
+  socialServicesSummary?: SocialServicesMonthlySummary;
+  migrationSummary?: MigrationSummary;
 }): CitySocialIndicators {
-  const { households, citizens, population, macroUnemploymentRate, assistanceSummary } = params;
+  const {
+    households,
+    citizens,
+    population,
+    macroUnemploymentRate,
+    assistanceSummary,
+    tiles = [],
+    socialServicesSummary,
+    migrationSummary,
+  } = params;
 
   const citizensById = new Map(citizens.map((c) => [c.id, c]));
   const sampleAgentCount = citizens.length;
@@ -49,6 +109,13 @@ export function computeCitySocialIndicators(params: {
   let extremePoorPeople = 0;
   let foodInsecurePeople = 0;
   let severeFoodInsecurePeople = 0;
+  let homelessSamplePeople = 0;
+  let shelteredSamplePeople = 0;
+  let homelessHouseholds = 0;
+  let shelteredHouseholds = 0;
+  let socialHousingHouseholds = 0;
+  let inadimplentHouseholds = 0;
+  let renegotiatingHouseholds = 0;
 
   let hhDebtOrArrearsCount = 0;
   let hhHousingStressedCount = 0;
@@ -70,8 +137,12 @@ export function computeCitySocialIndicators(params: {
     const cls = hh.socioeconomicClass ?? 'classe_media_baixa';
 
     classPopRaw[cls] += mCount;
-    if (perCapita < SOCIAL_CONFIG.povertyPerCapita) poorPeople += mCount;
-    if (perCapita < SOCIAL_CONFIG.extremePovertyPerCapita) extremePoorPeople += mCount;
+    if (perCapita < SOCIAL_CONFIG.povertyPerCapita || hh.povertyLevel === 'pobre' || hh.povertyLevel === 'pobreza_extrema') {
+      poorPeople += mCount;
+    }
+    if (perCapita < SOCIAL_CONFIG.extremePovertyPerCapita || hh.povertyLevel === 'pobreza_extrema') {
+      extremePoorPeople += mCount;
+    }
 
     const fsState = hh.foodSecurityState ?? 'segura';
     if (fsState !== 'segura') foodInsecurePeople += mCount;
@@ -80,8 +151,40 @@ export function computeCitySocialIndicators(params: {
     if ((hh.debt ?? 0) > 0 || (hh.arrears ?? 0) > 0) {
       hhDebtOrArrearsCount++;
     }
+    if ((hh.arrears ?? 0) > 0) {
+      inadimplentHouseholds++;
+    }
+    if (hh.renegotiationPlan?.active) {
+      renegotiatingHouseholds++;
+    }
+
+    const isSheltered = hh.occupancyMode === 'abrigo' || hh.housingStatus === 'abrigada';
+    const isUnhoused =
+      !hh.residenceBuildingId ||
+      hh.occupancyMode === 'sem_moradia' ||
+      hh.housingStatus === 'sem_moradia' ||
+      isSheltered;
+
+    if (isSheltered) {
+      shelteredHouseholds++;
+      shelteredSamplePeople += mCount;
+    }
+    if (isUnhoused) {
+      homelessHouseholds++;
+      homelessSamplePeople += mCount;
+    }
+    if (hh.occupancyMode === 'habitacao_social') {
+      socialHousingHouseholds++;
+    }
+
     const rentRatio = hhIncome + hhBenefits > 0 ? (hh.housingCost ?? 0) / (hhIncome + hhBenefits) : 0;
-    if (hh.occupancyMode === 'sem_moradia' || rentRatio > 0.32 || (hh.arrears ?? 0) > 0) {
+    if (
+      isUnhoused ||
+      rentRatio > 0.32 ||
+      (hh.arrears ?? 0) > 0 ||
+      hh.housingStatus === 'risco_despejo' ||
+      hh.housingStatus === 'pressionada'
+    ) {
       hhHousingStressedCount++;
     }
 
@@ -89,6 +192,18 @@ export function computeCitySocialIndicators(params: {
     totalFoodSecurityWeighted += (hh.foodSecurityScore ?? 75) * mCount;
     hhIncomes.push(hhIncome + hhBenefits);
     hhReserves.push(hh.reserves ?? 0);
+  }
+
+  let activeOccupations = 0;
+  let deterioratedBuildings = 0;
+  let abandonedBuildings = 0;
+  for (const t of tiles) {
+    if (t.conflict?.type === 'occupation') activeOccupations++;
+    if (t.building) {
+      const cState = t.building.conservationState ?? getBuildingConservationState(t.building.condition ?? 100);
+      if (cState === 'desgastado' || cState === 'precario') deterioratedBuildings++;
+      if (cState === 'abandonado') abandonedBuildings++;
+    }
   }
 
   const denomPeople = Math.max(1, samplePeopleTotal);
@@ -139,6 +254,8 @@ export function computeCitySocialIndicators(params: {
   const severeFoodInsecurityRate = Number(((severeFoodInsecurePeople / denomPeople) * 100).toFixed(1));
   const householdDebtRate = Number(((hhDebtOrArrearsCount / hhCount) * 100).toFixed(1));
   const housingStressRate = Number(((hhHousingStressedCount / hhCount) * 100).toFixed(1));
+  const homelessRate = Number(((homelessSamplePeople / denomPeople) * 100).toFixed(1));
+  const inadimplencyRate = Number(((inadimplentHouseholds / hhCount) * 100).toFixed(1));
   const averageVulnerability = Math.round(totalVulnerabilityWeighted / denomPeople);
   const averageFoodSecurity = Math.round(totalFoodSecurityWeighted / denomPeople);
 
@@ -150,7 +267,8 @@ export function computeCitySocialIndicators(params: {
         povertyRate * 0.65 +
           foodInsecurityRate * 0.6 +
           (100 - assistanceSummary.coverageRate) * 0.25 +
-          housingStressRate * 0.25,
+          housingStressRate * 0.25 +
+          homelessRate * 0.4,
       ),
     ),
   );
@@ -165,7 +283,8 @@ export function computeCitySocialIndicators(params: {
           10,
           (assistanceSummary.coverageRate - 50) * 0.08 -
             severeFoodInsecurityRate * 0.35 -
-            extremePovertyRate * 0.2,
+            extremePovertyRate * 0.2 -
+            homelessRate * 0.15,
         ),
       ).toFixed(1),
     ),
@@ -175,13 +294,19 @@ export function computeCitySocialIndicators(params: {
         severeFoodInsecurityRate * 1.4 +
           longTermUnemploymentRate * 1.1 +
           housingStressRate * 0.45 +
+          homelessRate * 0.55 +
           (100 - assistanceSummary.coverageRate) * 0.2,
       ),
     ),
     migrationPushFactor: Number(
-      Math.max(-25, Math.min(20, (averageFoodSecurity - 65) * 0.25 - realUnemploymentRate * 0.35)).toFixed(1),
+      Math.max(
+        -25,
+        Math.min(20, (averageFoodSecurity - 65) * 0.25 - realUnemploymentRate * 0.35 - homelessRate * 0.25),
+      ).toFixed(1),
     ),
   };
+
+  const commercialDemand = computeCommercialDemandSummary(households, citizens, safePop);
 
   return {
     populationByClass,
@@ -207,6 +332,21 @@ export function computeCitySocialIndicators(params: {
     isSmallSampleEstimate: sampleAgentCount < SOCIAL_CONFIG.smallSampleAgentThreshold,
     assistanceSummary,
     hooks,
+    homelessHouseholds,
+    homelessPeople: Math.round(homelessSamplePeople * scale),
+    homelessRate,
+    shelteredHouseholds,
+    shelteredPeople: Math.round(shelteredSamplePeople * scale),
+    socialHousingHouseholds,
+    inadimplentHouseholds,
+    inadimplencyRate,
+    renegotiatingHouseholds,
+    activeOccupations,
+    deterioratedBuildings,
+    abandonedBuildings,
+    socialServicesSummary,
+    migrationSummary,
+    commercialDemand,
   };
 }
 
@@ -232,5 +372,8 @@ export function buildSocialMonthlySnapshot(
     averageVulnerability: social.averageVulnerability,
     assistanceCoverageRate: social.socialAssistanceCoverage,
     assistanceSpent: social.assistanceSummary.assistanceSpent,
+    homelessRate: social.homelessRate ?? 0,
+    inadimplencyRate: social.inadimplencyRate ?? 0,
+    netMigration: social.migrationSummary?.netMigration ?? 0,
   };
 }

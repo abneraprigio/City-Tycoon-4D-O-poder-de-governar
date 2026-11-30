@@ -26,7 +26,7 @@ function isBuildingOperationalForObjectives(
   if (b.constructionStage && b.constructionStage !== 'operational') {
     return { operational: false, effectiveScale: 0 };
   }
-  if (b.condition <= 0) {
+  if ((b.condition ?? 100) < 15 || b.conservationState === 'abandonado') {
     return { operational: false, effectiveScale: 0 };
   }
 

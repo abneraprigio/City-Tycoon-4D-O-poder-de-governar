@@ -56,8 +56,20 @@ export function stepCitizenNeeds(
   const h = calendarHoursDelta;
   const b = c.behaviorState ?? 'AtHome';
   const fsScore = c.foodSecurityScore ?? 78;
+  const provisionRatio = c.foodProvisionRatio ?? 1;
+  const hasMealAccess = Boolean(c.hasCommunityMealAccess);
   const foodRecoveryFactor =
-    fsScore >= 72 ? 1.0 : fsScore >= 50 ? 0.65 : fsScore >= 28 ? 0.32 : 0.12;
+    provisionRatio <= 0 && !hasMealAccess
+      ? 0
+      : hasMealAccess
+        ? Math.max(0.75, Math.min(1, provisionRatio))
+        : Math.max(
+            0.12,
+            Math.min(
+              1,
+              provisionRatio * (fsScore >= 72 ? 1.0 : fsScore >= 50 ? 0.72 : 0.4),
+            ),
+          );
 
   let energyDelta = -3.2 * h;
   let hungerDelta = -4.2 * h;
@@ -68,10 +80,10 @@ export function stepCitizenNeeds(
     hungerDelta = -1.8 * h;
   } else if (b === 'AtHome') {
     energyDelta = 5.0 * h;
-    hungerDelta = 4.5 * h * foodRecoveryFactor;
+    hungerDelta = foodRecoveryFactor > 0 ? 4.5 * h * foodRecoveryFactor : -1.2 * h;
     leisureDelta = 2.0 * h;
   } else if (b === 'Eating') {
-    hungerDelta = 48.0 * h * foodRecoveryFactor;
+    hungerDelta = foodRecoveryFactor > 0 ? 48.0 * h * foodRecoveryFactor : 0;
     leisureDelta = 6.0 * h;
   } else if (b === 'Working' || b === 'Studying') {
     energyDelta = -4.8 * h;
@@ -156,41 +168,63 @@ export function evaluateCitizenIntent(
         thought: 'Hora de descansar em casa.',
         minDurationHours: 5.5,
         maxDurationHours: 8.5,
-        preferredBuildingTypes: ['casa_popular', 'casa_media', 'condominio', 'predio_residencial'],
+        preferredBuildingTypes: [
+          'casa_popular',
+          'casa_media',
+          'condominio',
+          'predio_residencial',
+          'conjunto_habitacional',
+        ],
       };
     }
     return {
       goalType: 'seek_home',
-      thought: 'Preciso de moradia disponível no bairro.',
+      thought: 'Buscando abrigo ou moradia disponível no bairro.',
       minDurationHours: 1.5,
       maxDurationHours: 3.0,
-      preferredBuildingTypes: ['casa_popular', 'casa_media', 'condominio', 'predio_residencial'],
+      preferredBuildingTypes: [
+        'abrigo_municipal',
+        'conjunto_habitacional',
+        'casa_popular',
+        'casa_media',
+        'condominio',
+        'predio_residencial',
+      ],
     };
   }
 
   if (!c.homeTileKey && hourOfDay >= 19) {
     return {
       goalType: 'seek_home',
-      thought: 'O déficit habitacional está difícil, faltam moradias disponíveis.',
+      thought: 'Procurando acolhimento ou vaga habitacional para a família.',
       minDurationHours: 1.2,
       maxDurationHours: 2.5,
-      preferredBuildingTypes: ['casa_popular', 'casa_media', 'condominio', 'predio_residencial'],
+      preferredBuildingTypes: [
+        'abrigo_municipal',
+        'conjunto_habitacional',
+        'casa_popular',
+        'casa_media',
+        'condominio',
+        'predio_residencial',
+      ],
     };
   }
 
   if (hunger < 30 || (scheduleSlot === 'lunch' && hunger < 62)) {
+    const lowFoodSecurity = (c.foodSecurityScore ?? 78) < 55 || Boolean(c.hasCommunityMealAccess);
     return {
       goalType: 'eat',
-      thought:
-        (c.foodSecurityScore ?? 78) < 48
-          ? 'Buscando alimentos acessíveis ou refeição comunitária.'
-          : 'Vou comer alguma coisa na padaria ou mercado.',
+      thought: lowFoodSecurity
+        ? 'Buscando refeição acessível no Restaurante Popular ou mercado.'
+        : 'Vou comer alguma coisa na padaria ou mercado.',
       minDurationHours: 0.75,
       maxDurationHours: 1.4,
       preferredBuildingTypes:
         c.age <= 17
-          ? ['escola', 'padaria', 'mercado', 'restaurante']
-          : ['padaria', 'restaurante', 'mercado'],
+          ? ['escola', 'restaurante_popular', 'padaria', 'mercado', 'restaurante']
+          : lowFoodSecurity
+            ? ['restaurante_popular', 'mercado', 'padaria', 'restaurante']
+            : ['padaria', 'restaurante', 'mercado', 'restaurante_popular'],
     };
   }
 
@@ -230,16 +264,18 @@ export function evaluateCitizenIntent(
       goalType: 'seek_job',
       thought:
         (c.unemploymentMonths ?? 0) >= 2
-          ? 'Buscando recolocação urgente para sustentar a família.'
+          ? 'Buscando qualificação e recolocação urgente para sustentar a família.'
           : 'Procurando uma oportunidade de emprego na cidade.',
       minDurationHours: 1.4,
       maxDurationHours: 2.8,
       preferredBuildingTypes: [
+        'centro_qualificacao',
+        'centro_profissionalizante',
+        'centro_assistencia',
         'mercado',
         'loja',
         'padaria',
         'restaurante',
-        'centro_profissionalizante',
         'fabrica_pequena',
         'galpao',
       ],
@@ -252,7 +288,7 @@ export function evaluateCitizenIntent(
       thought: 'Indo estudar para me qualificar melhor.',
       minDurationHours: 3.0,
       maxDurationHours: 4.8,
-      preferredBuildingTypes: ['escola', 'centro_profissionalizante'],
+      preferredBuildingTypes: ['escola', 'centro_qualificacao', 'centro_profissionalizante'],
     };
   }
 
@@ -266,7 +302,13 @@ export function evaluateCitizenIntent(
         thought: 'Curtindo a tranquilidade do meu lar.',
         minDurationHours: 1.4,
         maxDurationHours: 3.0,
-        preferredBuildingTypes: ['casa_popular', 'casa_media', 'condominio', 'predio_residencial'],
+        preferredBuildingTypes: [
+          'casa_popular',
+          'casa_media',
+          'condominio',
+          'predio_residencial',
+          'conjunto_habitacional',
+        ],
       },
       score: (100 - energy) * 0.45 * p.home + (hourOfDay >= 20 ? 32 : 10),
     },

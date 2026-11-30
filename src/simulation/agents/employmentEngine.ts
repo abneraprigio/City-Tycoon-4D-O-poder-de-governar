@@ -8,11 +8,19 @@ function getRequiredEducation(type: string): 'Básico' | 'Médio' | 'Superior' {
     type === 'hospital' ||
     type === 'prefeitura' ||
     type === 'centro_profissionalizante' ||
+    type === 'centro_qualificacao' ||
     type === 'escola'
   ) {
     return 'Superior';
   }
-  if (type === 'shopping' || type === 'centro_logistico' || type === 'delegacia' || type === 'bombeiros') {
+  if (
+    type === 'shopping' ||
+    type === 'centro_logistico' ||
+    type === 'delegacia' ||
+    type === 'bombeiros' ||
+    type === 'centro_assistencia' ||
+    type === 'abrigo_municipal'
+  ) {
     return 'Médio';
   }
   return 'Básico';
@@ -28,10 +36,10 @@ export function getWorkplaceSlotCapacity(tile: TileData): number {
   const b = tile.building;
   if (!b) return 0;
   if (b.constructionStage && b.constructionStage !== 'operational') return 0;
+  if ((b.condition ?? 100) < 15 || b.conservationState === 'abandonado') return 0;
   const def = BUILDING_CATALOG[b.type];
   if (!def || def.jobsProvided <= 0) return 0;
   const levelMult = b.level === 1 ? 1 : b.level === 2 ? 1.25 : 1.55;
-  // Agent slots represent individual simulated workers proportional to real macro jobs
   return Math.max(1, Math.round((def.jobsProvided * levelMult) / 6));
 }
 
@@ -56,7 +64,8 @@ export function reconcileWorkplaces(
     const def = BUILDING_CATALOG[b.type];
     const operational =
       (!b.constructionStage || b.constructionStage === 'operational') &&
-      b.condition > 0 &&
+      (b.condition ?? 100) >= 15 &&
+      b.conservationState !== 'abandonado' &&
       b.connectedRoad &&
       (def.powerDemand === 0 || b.powered) &&
       (def.waterDemand === 0 || b.watered);
@@ -86,7 +95,6 @@ export function reconcileWorkplaces(
     const wp = workplaces.get(c.employedAtId);
     const eligibleAge = c.age >= 18 && c.age < 64;
     if (!eligibleAge || !wp || !wp.operational || wp.workerIds.length >= wp.capacity) {
-      // Lay off cleanly if workplace demolished/closed/overcapacity
       c.employedAtId = null;
       c.employedAtName = null;
       c.income = 0;
@@ -104,7 +112,8 @@ export function reconcileWorkplaces(
     }
     wp.workerIds.push(c.id);
     c.employedAtName = wp.name;
-    c.income = Math.max(c.income, wp.averageWage);
+    const qualMult = (c.qualificationTier ?? 0) === 2 ? 1.32 : (c.qualificationTier ?? 0) === 1 ? 1.15 : 1.0;
+    c.income = Math.max(c.income, Math.round(wp.averageWage * qualMult));
     c.salary = c.income;
     c.employmentStatus = 'empregado';
     c.unemploymentMonths = 0;
@@ -120,6 +129,7 @@ export function reconcileWorkplaces(
 
     let bestWp: Workplace | null = null;
     let bestScore = -Infinity;
+    const qualBonus = (c.qualificationTier ?? 0) * 14;
 
     for (const wp of workplaces.values()) {
       if (!wp.operational || wp.workerIds.length >= wp.capacity) continue;
@@ -127,7 +137,7 @@ export function reconcileWorkplaces(
       const dist = Math.hypot(wx - c.x, wz - c.z);
       const edDiff = educationRank(c.education) - educationRank(wp.requiredEducation);
       const edScore = edDiff >= 0 ? 20 : -18;
-      const score = edScore + wp.averageWage * 0.004 - dist * 1.4;
+      const score = edScore + qualBonus + wp.averageWage * 0.004 - dist * 1.4;
       if (score > bestScore) {
         bestScore = score;
         bestWp = wp;
@@ -135,11 +145,13 @@ export function reconcileWorkplaces(
     }
 
     if (bestWp && bestScore > -15) {
+      const qualMult = (c.qualificationTier ?? 0) === 2 ? 1.32 : (c.qualificationTier ?? 0) === 1 ? 1.15 : 1.0;
+      const hiredWage = Math.round(bestWp.averageWage * qualMult);
       bestWp.workerIds.push(c.id);
       c.employedAtId = bestWp.buildingId;
       c.employedAtName = bestWp.name;
-      c.income = bestWp.averageWage;
-      c.salary = bestWp.averageWage;
+      c.income = hiredWage;
+      c.salary = hiredWage;
       c.employmentStatus = 'empregado';
       c.unemploymentMonths = 0;
       c.jobSatisfaction = 72;

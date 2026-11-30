@@ -9,6 +9,7 @@ import {
 export interface CityFoodSupplyStatus {
   operationalFoodStores: number;
   operationalSchools: number;
+  operationalPopularRestaurants: number;
   foodSupplyRatio: number; // 0..1.2 (local store capacity vs city population)
   localPriceMultiplier: number; // 0.92..1.35
 }
@@ -17,11 +18,13 @@ export function evaluateCityFoodSupply(tiles: TileData[], population: number): C
   let foodCapacity = 0;
   let operationalFoodStores = 0;
   let operationalSchools = 0;
+  let operationalPopularRestaurants = 0;
 
   for (const t of tiles) {
     const b = t.building;
     if (!b) continue;
     if (b.constructionStage && b.constructionStage !== 'operational') continue;
+    if ((b.condition ?? 100) < 15) continue;
     const isPowered = b.powered || BUILDING_CATALOG[b.type].powerDemand === 0;
     const isWatered = b.watered || BUILDING_CATALOG[b.type].waterDemand === 0;
     if (!isPowered || !isWatered || !b.connectedRoad) continue;
@@ -35,6 +38,10 @@ export function evaluateCityFoodSupply(tiles: TileData[], population: number): C
     } else if (b.type === 'restaurante') {
       operationalFoodStores++;
       foodCapacity += 65 * b.level;
+    } else if (b.type === 'restaurante_popular') {
+      operationalFoodStores++;
+      operationalPopularRestaurants++;
+      foodCapacity += 120 * b.level;
     } else if (b.type === 'shopping') {
       operationalFoodStores++;
       foodCapacity += 180 * b.level;
@@ -55,6 +62,7 @@ export function evaluateCityFoodSupply(tiles: TileData[], population: number): C
   return {
     operationalFoodStores,
     operationalSchools,
+    operationalPopularRestaurants,
     foodSupplyRatio,
     localPriceMultiplier,
   };
@@ -71,107 +79,167 @@ export interface FoodSecurityEvaluationResult {
   score: number;
   state: FoodSecurityState;
   insecurityMonths: number;
+  requiredCost: number;
+  ownSpend: number;
+  aidUsed: number;
+  foodAcquired: number;
+  unmetNeed: number;
+  financialCoveragePct: number; // exact 0..100+ financial food basket coverage without double counting
+  provisionRatio: number; // 0..1
+  stockMeals: number;
 }
 
 export function evaluateHouseholdFoodSecurity(params: {
   household: Household;
   members: CitizenAgent[];
   requiredFoodCost: number;
-  paidFoodCost: number;
-  foodAidReceived: number;
+  ownFoodSpend?: number;
+  foodAidUsed?: number;
+  /** @deprecated pass ownFoodSpend + foodAidUsed; if passed alone, treated as already including foodAidReceived */
+  paidFoodCost?: number;
+  foodAidReceived?: number;
   foodSupply: CityFoodSupplyStatus;
   hasFullTimeSchoolBill: boolean;
+  hasCommunityMealAccess?: boolean;
+  syncOnly?: boolean;
 }): FoodSecurityEvaluationResult {
   const {
     household,
     members,
     requiredFoodCost,
+    ownFoodSpend,
+    foodAidUsed,
     paidFoodCost,
-    foodAidReceived,
+    foodAidReceived = 0,
     foodSupply,
     hasFullTimeSchoolBill,
+    hasCommunityMealAccess = false,
+    syncOnly = false,
   } = params;
 
-  const safeRequired = Math.max(1, requiredFoodCost);
-  // Food aid goes directly toward household food basket coverage
-  const effectiveFoodResources = paidFoodCost + foodAidReceived;
-  const basketCoverage = Math.min(1.05, effectiveFoodResources / safeRequired);
+  const safeRequired = Math.max(1, Math.round(requiredFoodCost));
+  let resolvedAidUsed = 0;
+  let resolvedOwnSpend = 0;
+  let foodAcquired = 0;
 
-  // 1. Financial basket coverage is primary driver (0..78 pts)
-  let targetScore = basketCoverage * 78;
+  if (ownFoodSpend !== undefined || foodAidUsed !== undefined) {
+    resolvedAidUsed = Math.max(0, Math.min(safeRequired, Math.round(foodAidUsed ?? 0)));
+    resolvedOwnSpend = Math.max(0, Math.round(ownFoodSpend ?? 0));
+    foodAcquired = Math.min(safeRequired, resolvedAidUsed + resolvedOwnSpend);
+    // Re-attribute own spend up to acquired amount in case excess own spend was supplied
+    resolvedOwnSpend = Math.max(0, foodAcquired - resolvedAidUsed);
+  } else {
+    // Legacy callers passed paidFoodCost = min(requiredFoodCost, foodAid + paidFoodFromCash)
+    foodAcquired = Math.min(safeRequired, Math.max(0, Math.round(paidFoodCost ?? 0)));
+    resolvedAidUsed = Math.min(foodAcquired, Math.max(0, Math.round(foodAidReceived)));
+    resolvedOwnSpend = Math.max(0, foodAcquired - resolvedAidUsed);
+  }
 
-  // 2. Local food infrastructure & stock access (0..18 pts)
+  const unmetNeed = Math.max(0, safeRequired - foodAcquired);
+  const financialCoveragePct = Number(((foodAcquired / safeRequired) * 100).toFixed(1));
+  const basketCoverage = Math.min(1.0, foodAcquired / safeRequired);
+  const provisionRatio = Math.max(0, Math.min(1, Number((foodAcquired / safeRequired).toFixed(3))));
+  const stockMeals = Math.round(provisionRatio * Math.max(1, members.length) * 90);
+
+  // 1. Financial basket coverage is primary driver (0..76 pts)
+  let targetScore = basketCoverage * 76;
+
+  // 2. Local food infrastructure & stock access
   if (foodSupply.operationalFoodStores === 0) {
-    // Scarcity: even households with cash face supply friction
     targetScore -= 14;
   } else {
-    targetScore += Math.min(16, foodSupply.foodSupplyRatio * 14);
+    targetScore += Math.min(15, foodSupply.foodSupplyRatio * 13);
   }
 
   // 3. School meals protective buffer for families with children/youth
   const hasSchoolAgeChild = members.some((m) => m.age <= 17);
   if (hasSchoolAgeChild && foodSupply.operationalSchools > 0) {
-    targetScore += hasFullTimeSchoolBill ? 12 : 7;
+    targetScore += hasFullTimeSchoolBill ? 11 : 6;
   }
 
-  // 4. Direct Food Aid program bonus (institutional stability & nutrition)
-  if (foodAidReceived > 0) {
-    targetScore += 6;
+  // 4. Community meal access (Restaurante Popular) & institutional nutrition support
+  if (hasCommunityMealAccess) {
+    targetScore += 10;
+  } else if (resolvedAidUsed > 0) {
+    targetScore += 4;
   }
 
-  // 5. Severe housing homelessness stress slightly lowers kitchen/storage food stability
+  // 5. Severe housing homelessness stress lowers kitchen/storage food stability
   if (household.occupancyMode === 'sem_moradia') {
     targetScore -= 8;
+  } else if (household.occupancyMode === 'abrigo') {
+    targetScore += 3; // organized shelter kitchen support
   }
 
   const boundedTarget = Math.max(4, Math.min(100, Math.round(targetScore)));
   const prevScore = household.foodSecurityScore ?? boundedTarget;
 
   // Gradual inertia so food security transitions smoothly rather than snapping abruptly
-  const blended = Math.round(prevScore * 0.4 + boundedTarget * 0.6);
-  const finalScore = Math.max(4, Math.min(100, blended));
-  const state = mapFoodSecurityState(finalScore);
+  const finalScore = syncOnly
+    ? (household.foodSecurityScore ?? boundedTarget)
+    : Math.max(4, Math.min(100, Math.round(prevScore * 0.4 + boundedTarget * 0.6)));
+  const state = syncOnly && household.foodSecurityState ? household.foodSecurityState : mapFoodSecurityState(finalScore);
 
   const prevMonths = household.foodInsecurityMonths ?? 0;
-  const insecurityMonths =
-    state === 'segura' ? Math.max(0, prevMonths - 1) : prevMonths + 1;
+  const insecurityMonths = syncOnly
+    ? prevMonths
+    : state === 'segura'
+      ? Math.max(0, prevMonths - 1)
+      : prevMonths + 1;
 
   return {
     score: finalScore,
     state,
     insecurityMonths,
+    requiredCost: safeRequired,
+    ownSpend: resolvedOwnSpend,
+    aidUsed: resolvedAidUsed,
+    foodAcquired,
+    unmetNeed,
+    financialCoveragePct,
+    provisionRatio,
+    stockMeals,
   };
 }
 
 /**
  * Applies gradual monthly health, energy, happiness, and productivity consequences
  * of household food security on individual members without artificial instant drops.
+ * Persists chronic malnutrition penalty in `c.chronicHealthPenalty` so tick updates never erase it.
  */
 export function applyFoodSecurityEffectsToMember(
   c: CitizenAgent,
   score: number,
   state: FoodSecurityState,
   insecurityMonths: number,
+  provisionRatio = 1,
 ): void {
   c.foodSecurityScore = score;
   c.foodSecurityState = state;
+  c.foodProvisionRatio = Math.max(0, Math.min(1, provisionRatio));
+
+  const prevChronic = Math.max(0, c.chronicHealthPenalty ?? 0);
 
   if (state === 'segura') {
-    // Recovery when food access stabilizes
-    c.needs.hunger = Math.min(95, Math.max(c.needs.hunger ?? 75, 72));
-    c.health = Math.min(100, c.health + 1.5);
-    c.happiness = Math.min(100, c.happiness + 1.5);
+    c.chronicHealthPenalty = Math.max(0, Number((prevChronic - 1.5).toFixed(2)));
+    if (c.foodProvisionRatio > 0 || c.hasCommunityMealAccess) {
+      c.needs.hunger = Math.min(95, Math.max(c.needs.hunger ?? 75, 72));
+    }
+    c.health = Math.min(100, Math.round((c.health + 1.5) * 10) / 10);
+    c.happiness = Math.min(100, Math.round((c.happiness + 1.5) * 10) / 10);
     return;
   }
 
   if (state === 'inseguranca_leve') {
+    c.chronicHealthPenalty = Math.min(35, Number((prevChronic + 0.35).toFixed(2)));
     c.needs.hunger = Math.min(c.needs.hunger ?? 70, 68);
     c.happiness = Math.max(12, c.happiness - 2);
   } else if (state === 'inseguranca_moderada') {
     const durationFactor = Math.min(2.2, 1 + insecurityMonths * 0.2);
+    c.chronicHealthPenalty = Math.min(35, Number((prevChronic + 1.6 * durationFactor).toFixed(2)));
     c.needs.hunger = Math.min(c.needs.hunger ?? 55, 50);
     c.needs.energy = Math.max(15, (c.needs.energy ?? 70) - 4 * durationFactor);
-    c.health = Math.max(18, c.health - 2.5 * durationFactor);
+    c.health = Math.max(15, c.health - 2.5 * durationFactor);
     c.happiness = Math.max(10, c.happiness - 4 * durationFactor);
     if (c.jobSatisfaction !== undefined) {
       c.jobSatisfaction = Math.max(15, c.jobSatisfaction - 4);
@@ -179,9 +247,10 @@ export function applyFoodSecurityEffectsToMember(
   } else {
     // inseguranca_grave
     const durationFactor = Math.min(2.5, 1 + insecurityMonths * 0.25);
-    c.needs.hunger = Math.min(c.needs.hunger ?? 35, 30);
+    c.chronicHealthPenalty = Math.min(35, Number((prevChronic + 3.0 * durationFactor).toFixed(2)));
+    c.needs.hunger = Math.min(c.needs.hunger ?? 35, c.foodProvisionRatio === 0 && !c.hasCommunityMealAccess ? 12 : 30);
     c.needs.energy = Math.max(10, (c.needs.energy ?? 60) - 7 * durationFactor);
-    c.health = Math.max(12, c.health - 5 * durationFactor);
+    c.health = Math.max(10, c.health - 5 * durationFactor);
     c.happiness = Math.max(6, c.happiness - 7 * durationFactor);
     if (c.jobSatisfaction !== undefined) {
       c.jobSatisfaction = Math.max(10, c.jobSatisfaction - 8);

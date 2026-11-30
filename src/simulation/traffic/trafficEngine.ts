@@ -330,29 +330,44 @@ export function stepTrafficEngine(
     const candX = v.x + dirX * moveStep;
     const candZ = v.z + dirZ * moveStep;
 
+    let desiredYaw = Math.atan2(dirX, dirZ);
+    if (nextWp && distToWp < 0.28) {
+      const nextYaw = Math.atan2(nextWp.x - wp.x, nextWp.z - wp.z);
+      desiredYaw = lerpAngle(desiredYaw, nextYaw, 0.35 * (1 - distToWp / 0.28));
+    }
+    const candYaw = lerpAngle(v.yaw, desiredYaw, physicalDt * 8.5);
+
     const currentlyOverlapping = wouldVehicleOverlapAny(v, state.vehicles, 0.0, 0.0);
     const candOverlapping = wouldVehicleOverlapAny(
-      { ...v, x: candX, z: candZ },
+      { ...v, x: candX, z: candZ, yaw: candYaw },
       state.vehicles,
       0.012,
       0.004,
     );
 
-    if (!currentlyOverlapping && candOverlapping) {
+    let minDistNow = Infinity;
+    let minDistCand = Infinity;
+    if (currentlyOverlapping) {
+      for (let oi = 0; oi < state.vehicles.length; oi++) {
+        const o = state.vehicles[oi];
+        if (o.id === v.id) continue;
+        minDistNow = Math.min(minDistNow, Math.hypot(v.x - o.x, v.z - o.z));
+        minDistCand = Math.min(minDistCand, Math.hypot(candX - o.x, candZ - o.z));
+      }
+    }
+
+    if (
+      (!currentlyOverlapping && candOverlapping) ||
+      (currentlyOverlapping && candOverlapping && minDistCand <= minDistNow + 0.0005)
+    ) {
       v.speed = 0;
       v.braking = true;
       v.stoppedTime += physicalDt;
     } else {
       v.x = candX;
       v.z = candZ;
+      v.yaw = candYaw;
     }
-
-    let desiredYaw = Math.atan2(dirX, dirZ);
-    if (nextWp && distToWp < 0.28) {
-      const nextYaw = Math.atan2(nextWp.x - wp.x, nextWp.z - wp.z);
-      desiredYaw = lerpAngle(desiredYaw, nextYaw, 0.35 * (1 - distToWp / 0.28));
-    }
-    v.yaw = lerpAngle(v.yaw, desiredYaw, physicalDt * 8.5);
 
     surviving.push(v);
   }

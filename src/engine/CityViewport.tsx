@@ -790,7 +790,8 @@ export const CityViewport: React.FC = () => {
         const progressBucket =
           stage === 'operational' ? 10 : Math.round((b.constructionProgress ?? 100) / 10);
         const poor = b.condition < 48 || tile.pollution > 36 ? '1' : '0';
-        return `B:${b.id}:${b.type}:${b.level}:${b.rotation}:${stage}:${progressBucket}:${b.powered ? 1 : 0}:${b.watered ? 1 : 0}:${poor}:${tile.plannedDistrict ? 1 : 0}`;
+        const consBucket = `${b.conservationState ?? ''}:${Math.floor((b.condition ?? 90) / 25)}`;
+        return `B:${b.id}:${b.type}:${b.level}:${b.rotation}:${stage}:${progressBucket}:${b.powered ? 1 : 0}:${b.watered ? 1 : 0}:${poor}:${consBucket}:${tile.plannedDistrict ? 1 : 0}`;
       }
       if (tile.conflict) {
         return `C:${tile.conflict.id}`;
@@ -818,7 +819,11 @@ export const CityViewport: React.FC = () => {
         trafficAndCitizens.syncRoads(tiles);
       }
 
-      terrainRig.updateGridOverlay(tiles, thematicMode, showGridLines);
+      const liveState = useGameStore.getState();
+      terrainRig.updateGridOverlay(tiles, thematicMode, showGridLines, {
+        households: liveState.households,
+        citizens: liveState.citizens,
+      });
 
       for (let idx = 0; idx < tiles.length; idx++) {
         const tile = tiles[idx];
@@ -847,6 +852,7 @@ export const CityViewport: React.FC = () => {
           const bGroup = buildProceduralBuildingMesh(b.type, b.level, mats, {
             seed: b.variantSeed ?? tile.x * 37 + tile.z * 97 + b.rotation * 13,
             condition: b.condition,
+            conservationState: b.conservationState,
             pollution: tile.pollution,
             powered: b.powered,
             watered: b.watered,
@@ -905,6 +911,14 @@ export const CityViewport: React.FC = () => {
                 const wallShiftH = ((vSeed % 7) - 3) * 0.018;
                 const wallShiftL = (((vSeed >> 2) % 5) - 2) * 0.025;
                 const roofShiftH = (((vSeed >> 3) % 5) - 2) * 0.015;
+                const degFactor =
+                  b.condition < 15 || b.conservationState === 'abandonado'
+                    ? 0.56
+                    : b.condition < 35 || b.conservationState === 'precario'
+                      ? 0.72
+                      : b.condition < 65 || b.conservationState === 'desgastado'
+                        ? 0.88
+                        : 1;
                 loaded.scene.traverse((child) => {
                   if ((child as THREE.Mesh).isMesh) {
                     const m = child as THREE.Mesh;
@@ -916,8 +930,10 @@ export const CityViewport: React.FC = () => {
                       const std = mat as THREE.MeshStandardMaterial;
                       if (std.name === 'mat_wall' || std.name === 'mat_tower') {
                         std.color.offsetHSL(wallShiftH, 0.02, wallShiftL);
+                        if (degFactor < 1) std.color.multiplyScalar(degFactor);
                       } else if (std.name === 'mat_roof' || std.name === 'mat_awning' || std.name === 'mat_accent') {
                         std.color.offsetHSL(roofShiftH, 0.03, -wallShiftL * 0.4);
+                        if (degFactor < 0.85) std.color.multiplyScalar(degFactor + 0.08);
                       }
                     }
                   }
@@ -1207,7 +1223,10 @@ export const CityViewport: React.FC = () => {
         updated.thematicMode !== lastThematicMode ||
         showGridLines !== lastShowGridLines
       ) {
-        terrainRig.updateGridOverlay(updated.tiles, updated.thematicMode, showGridLines);
+        terrainRig.updateGridOverlay(updated.tiles, updated.thematicMode, showGridLines, {
+          households: updated.households,
+          citizens: updated.citizens,
+        });
         lastThematicVersion = updated.thematicVersion;
         lastThematicMode = updated.thematicMode;
         lastShowGridLines = showGridLines;

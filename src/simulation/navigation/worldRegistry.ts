@@ -313,6 +313,39 @@ function getBuildingColliderSpec(type: BuildingTypeId): BuildingColliderSpec {
         doorLocalX: 0,
         doorHalfW: 0.18,
       };
+    case 'centro_assistencia':
+    case 'restaurante_popular':
+    case 'centro_qualificacao':
+      return {
+        bodyCenterX: 0,
+        bodyCenterZ: -0.05,
+        bodyHalfW: 0.37,
+        bodyHalfD: 0.31,
+        doorLocalX: 0,
+        doorHalfW: 0.16,
+      };
+    case 'abrigo_municipal':
+      return {
+        bodyCenterX: 0,
+        bodyCenterZ: -0.04,
+        bodyHalfW: 0.41,
+        bodyHalfD: 0.34,
+        doorLocalX: 0,
+        doorHalfW: 0.16,
+        hasPerimeterFence: true,
+        fenceHalfSpan: 0.45,
+      };
+    case 'conjunto_habitacional':
+      return {
+        bodyCenterX: 0,
+        bodyCenterZ: -0.04,
+        bodyHalfW: 0.43,
+        bodyHalfD: 0.38,
+        doorLocalX: 0,
+        doorHalfW: 0.17,
+        hasPerimeterFence: true,
+        fenceHalfSpan: 0.46,
+      };
     case 'rede_energia':
     case 'saneamento':
       return {
